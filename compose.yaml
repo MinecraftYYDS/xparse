@@ -1,0 +1,21 @@
+services:
+  xparse:
+    build:
+      context: .
+      args:
+        NODE_IMAGE: ${NODE_IMAGE:-node:24-bookworm-slim}
+    network_mode: host
+    env_file: .env
+    restart: unless-stopped
+    volumes:
+      - data:/app/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    init: true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+process.env.PORT+'/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+volumes:
+  data:

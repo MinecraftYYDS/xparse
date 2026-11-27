@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="解析公开 X 帖子的正文、图片、视频和 GIF。">
+  <title>XParse · X 帖子解析</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="wrap top"><a class="brand" href="/"><span>✳</span> XParse</a>
+    <button id="theme" class="soft" type="button" aria-pressed="false">切换暗色</button></header>
+  <main class="wrap">
+    <section class="hero">
+      <div class="eyebrow">公开帖子 · 无需登录</div>
+      <h1>一条链接，<br>保存一整条帖子<span>。</span></h1>
+      <p>提取正文、原图、视频和可直接下载的 GIF。</p>
+    </section>
+    <section class="panel">
+      <form id="form">
+        <label for="url">X / Twitter 帖子链接</label>
+        <div class="form-row"><input id="url" type="url" autocomplete="off" maxlength="512"
+          placeholder="https://x.com/用户名/status/…" required><button id="parse">解析帖子 <span aria-hidden="true">↗</span></button></div>
+      </form>
+      <div id="progress" hidden><p id="stage" role="status"></p><progress id="bar" max="100" aria-label="解析进度"></progress></div>
+      <p id="error" role="alert" hidden></p>
+    </section>
+    <article class="panel result" id="result" hidden>
+      <div class="result-head"><div><div class="eyebrow">解析结果</div><h2 id="author"></h2><p id="handle"></p></div>
+        <button class="soft" id="copy-text" type="button">复制正文</button></div>
+      <p id="text"></p><div id="media"></div>
+    </article>
+  </main>
+  <footer class="wrap"><span>XParse</span><span>请仅下载你有权保存的公开内容。</span></footer>
+</body>
+</html>

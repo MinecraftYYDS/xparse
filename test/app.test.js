@@ -1,0 +1,108 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { createApp } from '../src/server.js';
+import { convertGif } from '../src/media.js';
+import { Cache, DAY } from '../src/cache.js';
+import { createResolver, parseLink, cdnUrl } from '../src/providers.js';
+
+test('validates input and restricts media destinations', () => {
+  assert.deepEqual(parseLink('https://x.com/NASA/status/20/photo/1?s=1'), { id: '20', handle: 'NASA' });
+  for (const url of ['https://x.com.evil.test/foo/status/20', 'http://twitter.com/foo/status/20',
+    'https://x.com@localhost/foo/status/20', 'https://x.com:999/foo/status/20']) {
+    assert.throws(() => parseLink(url));
+  }
+  assert.throws(() => cdnUrl('http://video.twimg.com/tweet_video/test.mp4', 'video'));
+  assert.throws(() => cdnUrl('https://127.0.0.1/media/test.png', 'photo'));
+});
+
+test('resolver falls back and preserves every media type', async () => {
+  const calls = [];
+  const data = { code: 200, status: { id: '20', text: 'body', media: { all: [
+    { type: 'photo', url: 'https://pbs.twimg.com/media/test.jpg' },
+    { type: 'video', url: 'https://video.twimg.com/ext_tw_video/test.mp4' },
+    { type: 'gif', url: 'https://video.twimg.com/tweet_video/test.mp4' }
+  ] } } };
+  const resolve = createResolver({ selfHosted: 'http://localhost:8787', fetcher: async (url, opts) => {
+    calls.push([url, opts.headers?.host]);
+    return calls.length === 1 ? new Response('<html>error</html>') : Response.json(data);
+  } });
+  assert.deepEqual((await resolve({ id: '20', handle: 'jack' })).media.map(m => m.type), ['photo', 'video', 'gif']);
+  assert.equal(calls[1][1], 'api.fxtwitter.com');
+});
+
+test('evicts unpinned entries and never issues a lease shorter than one day', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'xparse-'));
+  let now = DAY;
+  const c = new Cache(dir, { cap: 10, ttl: 2 * DAY, clock: () => now });
+  try {
+    c.put('1:a', {}, [{ id: 'a', size: 5, format: 'jpg' }]);
+    c.put('2:b', {}, [{ id: 'b', size: 5, format: 'jpg' }]);
+    assert.ok(c.link('a', 'share').expires - now >= DAY);
+    c.reserve(5, '');
+    assert.ok(c.file('a'));
+    assert.equal(c.file('b'), undefined);
+    now += DAY + 1;
+    assert.equal(c.shared('share'), undefined);
+    assert.throws(() => c.link('a', 'again'), { status: 409 });
+    now += DAY;
+    c.sweep();
+    assert.equal(c.bytes, 0);
+  } finally { c.db.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('creates a genuine GIF using FFmpeg', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'xparse-gif-'));
+  try {
+    const mp4 = join(dir, 'clip.mp4'), gif = join(dir, 'clip.gif');
+    execFileSync('ffmpeg', ['-loglevel','error','-f','lavfi','-i','color=c=blue:s=64x64:r=12:d=1',
+      '-c:v','libx264','-pix_fmt','yuv420p',mp4]);
+    assert.equal((await convertGif(mp4, gif, 1_000_000)).format, 'gif');
+    assert.match((await readFile(gif)).subarray(0, 6).toString(), /^GIF8[79]a$/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('job, cache hit, link and range download work together', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'xparse-http-'));
+  let calls = 0, now = DAY;
+  const server = await createApp({ dir, mediaLimit: 100, cacheOptions: { clock: () => now },
+    resolver: async () => { calls++; return { author: 'Test', text: 'example', media: [{ type: 'video' }] }; },
+    downloader: async (_, path) => { await writeFile(path, '123456'); return { size: 6, format: 'mp4' }; } });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const request = (path, opts) => fetch(`http://127.0.0.1:${server.address().port}${path}`, opts);
+  const post = (path, data = {}) => request(path, { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
+  async function finish(job) {
+    for (let i = 0; i < 30 && job.stage !== 'done'; i++) {
+      await new Promise(r => setTimeout(r, 10));
+      job = await (await request(`/api/job/${job.id}`)).json();
+    }
+    assert.equal(job.stage, 'done');
+    return job.result.media[0].download;
+  }
+  try {
+    const options = { url: 'https://x.com/jack/status/20' };
+    const id = await finish(await (await post('/api/parse', options)).json());
+    assert.equal((await (await post('/api/parse', options)).json()).stage, 'done');
+    assert.equal(calls, 1);
+    const link = await (await post(`/api/link/${id}`)).json();
+    assert.ok(link.expires >= now + DAY);
+    const file = await request(link.url, { headers: { range: 'bytes=1-3' } });
+    assert.equal(file.status, 206);
+    assert.equal(await file.text(), '234');
+    now += 13 * DAY + 1;
+    assert.equal((await request(link.url)).status, 404);
+    const refresh = await post(`/api/link/${id}`);
+    assert.equal(refresh.status, 202);
+    assert.notEqual(await finish(await refresh.json()), id);
+    assert.equal(calls, 2);
+  } finally {
+    await new Promise(r => server.close(r));
+    await rm(dir, { recursive: true, force: true });
+  }
+});

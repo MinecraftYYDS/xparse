@@ -1,0 +1,233 @@
+import { createServer } from 'node:http';
+import { createReadStream } from 'node:fs';
+import { readFile, rm } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { randomBytes } from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
+import { Cache, DAY } from './cache.js';
+import { createResolver, parseLink, Problem } from './providers.js';
+import { download, convertGif } from './media.js';
+
+const token = () => randomBytes(18).toString('base64url');
+const mime = { mp4: 'video/mp4', jpg: 'image/jpeg', png: 'image/png', avif: 'image/avif',
+  webp: 'image/webp', gif: 'image/gif' };
+const publicDir = new URL('../public/', import.meta.url);
+
+export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
+  resolver = createResolver({ selfHosted: process.env.FX_LOCAL_URL, selfHostHeader: process.env.FX_LOCAL_HOST }),
+  downloader = download, converter = convertGif, proxy = process.env.MEDIA_PROXY_URL,
+  origin = process.env.PUBLIC_ORIGIN, trustProxy = process.env.TRUST_PROXY === '1',
+  cacheOptions = {}, mediaLimit = 256_000_000, gifLimit = 32_000_000 } = {}) {
+  const cache = new Cache(dir, cacheOptions);
+  const jobs = new Map(), byPost = new Map(), limits = new Map(), downloads = new Map(), queue = [];
+  let running = 0, converting = false;
+  const gifQueue = [];
+  async function gifTurn(fn) {
+    if (converting) await new Promise(r => gifQueue.push(r));
+    converting = true;
+    try { return await fn(); } finally {
+      if (gifQueue.length) gifQueue.shift()();
+      else converting = false;
+    }
+  }
+
+  async function work(job) {
+    let reserved = 0;
+    const paths = [], files = [], attachments = [];
+    const reserve = (n) => { cache.reserve(n, job.post.id); reserved += n; };
+    try {
+      job.stage = 'reading';
+      const post = await resolver(job.post);
+      const key = `${job.post.id}:${token()}`;
+      for (let i = 0; i < post.media.length; i++) {
+        job.stage = 'downloading'; job.item = i + 1; job.total = post.media.length; job.percent = null;
+        const m = post.media[i];
+        const max = m.type === 'photo' ? Math.min(mediaLimit, 25_000_000) : mediaLimit;
+        reserve(max);
+        const id = token(), path = cache.path(id);
+        paths.push(path);
+        const raw = { id, ...await downloader(m, path, max, proxy, p => { job.percent = p; }) };
+        cache.reserved -= max - raw.size; reserved -= max - raw.size;
+        files.push(raw);
+        const result = { type: m.type, preview: id, download: id, format: raw.format };
+        if (m.type === 'gif') {
+          job.stage = 'converting'; job.percent = null;
+          const gifID = token(), out = cache.path(gifID);
+          try {
+            reserve(gifLimit);
+            paths.push(out);
+            let gif;
+            try { gif = await gifTurn(() => converter(path, out, gifLimit)); }
+            catch (e) {
+              cache.reserved -= gifLimit; reserved -= gifLimit;
+              await rm(out, { force: true });
+              throw e;
+            }
+            cache.reserved -= gifLimit - gif.size; reserved -= gifLimit - gif.size;
+            files.push({ id: gifID, ...gif });
+            result.download = gifID; result.format = 'gif';
+          } catch { result.warning = 'GIF 转换未完成，可下载原 MP4。'; }
+        }
+        attachments.push(result);
+      }
+      const result = { id: job.post.id, text: post.text, author: post.author, handle: post.handle, media: attachments };
+      cache.put(key, result, files);
+      job.result = result; job.stage = 'done'; job.percent = 100;
+    } catch (e) {
+      await Promise.allSettled(paths.map(p => rm(p, { force: true })));
+      job.stage = 'error';
+      job.error = e instanceof Problem ? e.message : '媒体获取失败，请稍后重试。';
+      if (!(e instanceof Problem)) console.error('Job failed:', e.name, e.cause?.code ?? e.code ?? '');
+    } finally {
+      cache.reserved -= reserved;
+      job.until = Date.now() + 180_000;
+      byPost.delete(job.post.id);
+    }
+  }
+
+  function next() {
+    while (running < 2 && queue.length) {
+      running++;
+      void work(queue.shift()).finally(() => { running--; next(); });
+    }
+  }
+  function submit(post, refresh = false) {
+    if (!refresh) {
+      const cached = cache.latest(post.id);
+      if (cached) return { stage: 'done', result: cached, percent: 100 };
+    }
+    if (byPost.has(post.id)) return byPost.get(post.id);
+    if (queue.length >= 12) throw new Problem('解析队列已满，请稍后重试。', 503);
+    const job = { id: token(), stage: 'queued', post };
+    jobs.set(job.id, job); byPost.set(post.id, job); queue.push(job); next();
+    return job;
+  }
+
+  const list = ['/','/style.css','/app.js'];
+  const staticFiles = new Map(await Promise.all(list.map(async (path, i) => [path, [
+    await readFile(new URL(i ? path.slice(1) : 'index.html', publicDir)),
+    ['text/html', 'text/css', 'text/javascript'][i] + '; charset=utf-8'
+  ]])));
+  function rate(ip, group, max) {
+    const key = `${group}:${ip}`, now = Date.now();
+    if (limits.size > 30_000 && !limits.has(key)) throw new Problem('请求繁忙，请稍后再试。', 429);
+    let current = limits.get(key);
+    if (!current || current.end <= now) limits.set(key, current = { end: now + 60_000, count: 0 });
+    if (++current.count > max) throw new Problem('请求过于频繁，请稍后再试。', 429);
+  }
+  function send(res, status, data) {
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(JSON.stringify(data));
+  }
+  async function body(req) {
+    if (!req.headers['content-type']?.startsWith('application/json')) throw new Problem('需要 JSON 请求。', 415);
+    let s = '';
+    for await (const b of req) {
+      s += b;
+      if (s.length > 4096) throw new Problem('请求过大。', 413);
+    }
+    try { return JSON.parse(s) ?? {}; } catch { throw new Problem('无效请求。', 400); }
+  }
+  function state({ id, stage, item, total, percent, result, error }) {
+    return { id, stage, item, total, percent, result, error };
+  }
+  async function serve(req, res, f, attachment, ip) {
+    if (!f) throw new Problem('文件或分享链接不存在，或已过期。', 404);
+    if ((downloads.get(ip) ?? 0) >= 6 || [...downloads.values()].reduce((a, b) => a + b, 0) >= 64) {
+      throw new Problem('下载繁忙，请稍后再试。', 429);
+    }
+    let start = 0, end = f.size - 1, code = 200;
+    const headers = { 'content-type': mime[f.format], 'accept-ranges': 'bytes', 'cache-control': 'private, no-store',
+      'content-disposition': `${attachment ? 'attachment' : 'inline'}; filename="xparse-${f.id}.${f.format}"` };
+    if (req.headers.range) {
+      const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
+      if (m) {
+        if (m[1]) start = Number(m[1]);
+        else start = Math.max(0, f.size - Number(m[2]));
+        if (m[1] && m[2]) end = Math.min(end, Number(m[2]));
+      }
+      if (!m || (!m[1] && !m[2]) || start > end || start >= f.size) return res.writeHead(416,
+        { 'content-range': `bytes */${f.size}` }).end();
+      headers['content-range'] = `bytes ${start}-${end}/${f.size}`; code = 206;
+    }
+    headers['content-length'] = end - start + 1;
+    if (req.method === 'HEAD') return res.writeHead(code, headers).end();
+    downloads.set(ip, (downloads.get(ip) ?? 0) + 1);
+    const release = cache.hold(f.post);
+    try {
+      res.writeHead(code, headers);
+      await pipeline(createReadStream(cache.path(f.id), { start, end }), res);
+    } finally {
+      release();
+      if (downloads.get(ip) === 1) downloads.delete(ip);
+      else downloads.set(ip, downloads.get(ip) - 1);
+    }
+  }
+
+  const server = createServer(async (req, res) => {
+    res.setHeader('x-content-type-options', 'nosniff');
+    res.setHeader('referrer-policy', 'no-referrer');
+    res.setHeader('content-security-policy', "default-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
+    const ip = String((trustProxy && req.headers['x-real-ip']) || req.socket.remoteAddress || '');
+    try {
+      const { pathname } = new URL(req.url, 'http://localhost');
+      const method = req.method;
+      const read = method === 'GET' || method === 'HEAD';
+      if (read && staticFiles.has(pathname)) {
+        const [data, type] = staticFiles.get(pathname);
+        return res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache' }).end(method === 'HEAD' ? undefined : data);
+      }
+      if (read && pathname === '/healthz') return send(res, 200, { ok: true });
+      if (method === 'POST' && pathname === '/api/parse') {
+        rate(ip, 'parse', 12);
+        const { url } = await body(req);
+        return send(res, 200, state(submit(parseLink(typeof url === 'string' ? url : ''))));
+      }
+      const route = /^\/(api\/job|api\/link|media|d)\/([A-Za-z0-9_-]{24})$/.exec(pathname);
+      if (route) {
+        const [, kind, id] = route;
+        if (read && kind === 'api/job') {
+          rate(ip, 'poll', 120);
+          const job = jobs.get(id);
+          if (job) return send(res, 200, state(job));
+        }
+        if (method === 'POST' && kind === 'api/link') {
+          rate(ip, 'link', 30);
+          const f = cache.file(id);
+          if (f && f.expires - cache.clock() < cache.lease) {
+            rate(ip, 'parse', 12);
+            const refreshed = submit({ id: f.post.split(':')[0] }, true);
+            return send(res, 202, state(refreshed));
+          }
+          const link = cache.link(id, token());
+          return send(res, 200, { url: `${origin ?? ''}/d/${link.token}`, expires: link.expires });
+        }
+        if (read && (kind === 'media' || kind === 'd')) {
+          rate(ip, 'download', 180);
+          return await serve(req, res, kind === 'd' ? cache.shared(id) : cache.file(id),
+            kind === 'd' || new URL(req.url, 'http://localhost').searchParams.has('download'), ip);
+        }
+      }
+      throw new Problem('找不到此页面。', 404);
+    } catch (e) {
+      if (res.headersSent || res.destroyed) return res.destroy();
+      send(res, e instanceof Problem ? e.status : 500, { error: e instanceof Problem ? e.message : '服务暂不可用。' });
+    }
+  });
+  server.requestTimeout = 30_000;
+  const timer = setInterval(() => {
+    const now = Date.now();
+    for (const [id, job] of jobs) if (job.until <= now) jobs.delete(id);
+    for (const [key, val] of limits) if (val.end <= now) limits.delete(key);
+    try { cache.sweep(); } catch (e) { console.error('Cache cleanup failed:', e.code ?? e.name); }
+  }, 30_000).unref();
+  server.once('close', () => { clearInterval(timer); cache.db.close(); });
+  return server;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const server = await createApp({ cacheOptions: { diskFloor: 5_000_000_000, ttl: 14 * DAY } });
+  const host = process.env.HOST ?? '127.0.0.1', port = Number(process.env.PORT ?? 8080);
+  server.listen(port, host, () => console.log(`XParse listening on ${host}:${port}`));
+}

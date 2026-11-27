@@ -1,0 +1,16 @@
+[Unit]
+Description=XParse private frp connection
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=@FRPC_BIN@ -c /etc/frp/xparse/frpc.toml
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

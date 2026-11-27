@@ -1,0 +1,17 @@
+{
+  "name": "xparse",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "check": "node --check src/server.js && node --check src/providers.js && node --check src/cache.js && node --check src/media.js && node --check public/app.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "undici": "8.13.1"
+  }
+}
