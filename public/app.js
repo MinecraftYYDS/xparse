@@ -72,6 +72,27 @@ let rendered = 0;
 function postUrl({ id, handle }) {
   return `https://x.com/${/^[a-z0-9_]{1,15}$/i.test(handle ?? '') ? handle : 'i/web'}/status/${id}`;
 }
+function parseUrl(post) {
+  return `/autoparse?xurl=${encodeURIComponent(postUrl(post))}`;
+}
+function linkPostCard(card, name, post) {
+  const href = parseUrl(post);
+  const link = document.createElement('a');
+  link.className = 'post-parse-link';
+  link.href = href;
+  link.title = '单独解析这条帖子';
+  link.setAttribute('aria-label', `单独解析：${name.textContent}`);
+  link.append(name);
+  card.classList.add('post-clickable');
+  card.addEventListener('click', event => {
+    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
+        event.target.closest('a, button, video, audio, input, label, select, textarea, summary, [contenteditable], [role=button]')) return;
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed && selection.containsNode(card, true)) return;
+    location.assign(href);
+  });
+  return link;
+}
 function setupQuote(result, details, seq, view) {
   const section = el('quote-context');
   const active = () => seq === current && view === rendered;
@@ -111,7 +132,7 @@ function setupQuote(result, details, seq, view) {
         link.href = postUrl(post); link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = '查看原帖 ↗';
         const text = document.createElement('p');
         text.className = 'reply-text'; text.textContent = post.text;
-        card.append(label, name, link, text);
+        card.append(label, linkPostCard(card, name, post), link, text);
         const media = document.createElement('div'); media.className = 'reply-media';
         const paint = value => media.replaceChildren(...mediaTiles(value, { onUpdate: paint }));
         if (post.media.length) { paint(post); card.append(media); }
@@ -187,7 +208,7 @@ function setupReplies(result, details, seq, view) {
     meta.append(link);
     const text = document.createElement('p');
     text.className = 'reply-text'; text.textContent = post.text;
-    item.append(avatar, name, meta, text);
+    item.append(avatar, linkPostCard(item, name, post), meta, text);
     if (expanded && post.details?.counts) {
       const metrics = document.createElement('div');
       metrics.className = 'reply-meta';
@@ -363,7 +384,11 @@ el('form').onsubmit = async (e) => {
   try {
     const initial = await api('/api/parse', { url: el('url').value });
     const result = await wait(initial, seq);
-    if (result) show(result);
+    if (result) {
+      const url = parseUrl(result);
+      if (location.pathname + location.search !== url) history.replaceState(history.state, '', url);
+      show(result);
+    }
   } catch (e) { error(e.message); el('progress').hidden = true; }
   finally { el('parse').disabled = false; }
 };
