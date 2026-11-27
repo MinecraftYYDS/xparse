@@ -3,7 +3,7 @@ import { open, rm, stat } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { Transform, Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { ProxyAgent } from 'undici';
+import { fetch as undiciFetch, ProxyAgent } from 'undici';
 import { cdnUrl, Problem } from './providers.js';
 
 const types = {
@@ -12,7 +12,7 @@ const types = {
 };
 
 const proxies = new Map();
-export async function download(item, path, max, proxy, onProgress, fetcher = fetch) {
+export async function download(item, path, max, proxy, onProgress, fetcher = undiciFetch) {
   const u = cdnUrl(item.url, item.type);
   if (proxy && !proxies.has(proxy)) proxies.set(proxy, new ProxyAgent(proxy));
   const res = await fetcher(u, { signal: AbortSignal.timeout(45_000), redirect: 'error',
