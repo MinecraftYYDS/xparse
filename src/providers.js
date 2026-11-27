@@ -44,10 +44,26 @@ async function json(response) {
   return JSON.parse(Buffer.concat(chunks).toString());
 }
 
-function normalize(data, id, vx) {
+function normalize(data, id, vx, metadataOnly = false) {
   const p = vx ? data : data.status;
   if (String(vx ? p?.tweetID : p?.id) !== id || typeof p?.text !== 'string' ||
       p.author?.protected || p.status === 'private') throw new Error('Missing post data');
+  const rawDate = vx ? p.date_epoch : p.created_timestamp;
+  const fallbackDate = vx ? p.date : p.created_at;
+  const time = typeof rawDate === 'number' && rawDate > 0 ? rawDate * 1000 : Date.parse(fallbackDate);
+  const counters = {
+    likes: p.likes, replies: p.replies, reposts: vx ? p.retweets : p.reposts,
+    views: vx ? (p.views ?? p.viewCount) : p.views, quotes: vx ? p.quoteCount : p.quotes,
+    bookmarks: p.bookmarks
+  };
+  const details = {
+    createdAt: Number.isFinite(time) && time > 0 && time < 8.64e15 ? time : null,
+    counts: Object.fromEntries(Object.entries(counters).flatMap(([key, value]) => {
+      const n = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+      return Number.isSafeInteger(n) && n >= 0 ? [[key, n]] : [];
+    }))
+  };
+  if (metadataOnly) return { details };
   const entries = vx ? p.media_extended : p.media?.all;
   if (entries != null && !Array.isArray(entries)) throw new Error('Invalid media list');
   const media = [];
@@ -58,13 +74,13 @@ function normalize(data, id, vx) {
     if (media.length > 10) throw new Error('Too many attachments');
   }
   if ((vx && p.hasMedia && !media.length) || (!p.text && !media.length)) throw new Error('Empty result');
-  return { text: p.text, author: String(vx ? p.user_name ?? '' : p.author?.name ?? ''),
+  return { text: p.text, details, author: String(vx ? p.user_name ?? '' : p.author?.name ?? ''),
     handle: String(vx ? p.user_screen_name ?? '' : p.author?.screen_name ?? ''), media };
 }
 
 export function createResolver({ selfHosted, selfHostHeader = 'api.fxtwitter.com', fetcher = fetch } = {}) {
   const cooldown = new Map();
-  return async ({ id, handle }) => {
+  return async ({ id, handle }, { metadataOnly = false } = {}) => {
     const candidates = [
       { url: `https://api.fxtwitter.com/2/status/${id}`, name: 'fx' },
       ...(selfHosted ? [{ url: new URL(`/2/status/${id}`, selfHosted).href,
@@ -87,7 +103,7 @@ export function createResolver({ selfHosted, selfHostHeader = 'api.fxtwitter.com
         }
         if (r.status === 404 || d.code === 404) notFound = true;
         if (!r.ok || (!source.vx && d.code !== 200)) continue;
-        return normalize(d, id, source.vx);
+        return normalize(d, id, source.vx, metadataOnly);
       } catch (e) {
         if (e instanceof Problem) throw e;
       }

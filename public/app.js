@@ -42,11 +42,50 @@ async function copy(value, btn, label) {
   await navigator.clipboard.writeText(value);
   btn.textContent = label;
 }
+const countLabels = { likes: '点赞', replies: '回复', reposts: '转发', views: '浏览', quotes: '引用', bookmarks: '收藏' };
+const number = new Intl.NumberFormat('zh-CN');
+const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
+let rendered = 0;
+function renderDetails(details) {
+  const date = el('post-date');
+  date.hidden = !details?.createdAt;
+  if (!date.hidden) {
+    date.dateTime = new Date(details.createdAt).toISOString();
+    date.textContent = `发布于 ${dateTime.format(details.createdAt)}`;
+  }
+  const counts = el('post-counts');
+  counts.replaceChildren();
+  for (const [key, label] of Object.entries(countLabels)) {
+    const value = details?.counts?.[key];
+    if (typeof value !== 'number') continue;
+    const item = document.createElement('div');
+    const term = document.createElement('dt'), display = document.createElement('dd');
+    term.textContent = label;
+    display.textContent = number.format(value);
+    item.append(term, display);
+    counts.append(item);
+  }
+  counts.hidden = !counts.childElementCount;
+  const updated = el('post-updated');
+  updated.hidden = counts.hidden || !details?.updatedAt;
+  if (!updated.hidden) updated.textContent = `数据获取于 ${dateTime.format(details.updatedAt)}${details.stale ? ' · 暂未更新' : ''}`;
+}
 function show(result) {
+  const view = ++rendered, seq = current;
   el('result').hidden = false;
   el('author').textContent = result.author || '公开帖子';
   el('handle').textContent = result.handle ? `@${result.handle}` : '';
   el('text').textContent = result.text;
+  const handle = /^[a-z0-9_]{1,15}$/i.test(result.handle ?? '') ? result.handle : 'i/web';
+  el('post-link').href = `https://x.com/${handle}/status/${result.id}`;
+  renderDetails(result.details);
+  if (!result.details || Date.now() - result.details.updatedAt >= 600_000) {
+    void api(`/api/details/${result.id}`).then(details => {
+      if (seq === current && view === rendered) renderDetails(details);
+    }).catch(() => {
+      if (seq === current && view === rendered && result.details) renderDetails({ ...result.details, stale: true });
+    });
+  }
   el('copy-text').hidden = !result.text;
   el('copy-text').textContent = '复制正文';
   el('copy-text').onclick = async () => {

@@ -24,6 +24,9 @@ export class Cache {
         token TEXT PRIMARY KEY, file TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
         expires INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS post_details (
+        id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated INTEGER NOT NULL
+      );
       CREATE INDEX IF NOT EXISTS files_post ON files(post);
       CREATE INDEX IF NOT EXISTS posts_expiry ON posts(expires);
       CREATE INDEX IF NOT EXISTS shares_expiry ON shares(expires);`);
@@ -41,6 +44,7 @@ export class Cache {
 
   sweep() {
     this.db.prepare('DELETE FROM shares WHERE expires<=?').run(this.clock());
+    this.db.prepare('DELETE FROM post_details WHERE updated<=?').run(this.clock() - this.ttl);
     for (const p of this.db.prepare('SELECT id, bytes FROM posts WHERE expires<=?').all(this.clock())) {
       this.remove(p);
     }
@@ -86,6 +90,19 @@ export class Cache {
     const row = this.db.prepare('SELECT id FROM posts WHERE id GLOB ? AND expires>? ORDER BY expires DESC LIMIT 1')
       .get(`${id}:*`, this.clock());
     return row ? this.get(row.id) : null;
+  }
+
+  getDetails(id) {
+    const row = this.db.prepare('SELECT payload,updated FROM post_details WHERE id=?').get(id);
+    return row && { ...JSON.parse(row.payload), updatedAt: row.updated };
+  }
+
+  setDetails(id, details) {
+    const updatedAt = this.clock();
+    this.db.prepare(`INSERT INTO post_details VALUES (?,?,?)
+      ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,updated=excluded.updated`)
+      .run(id, JSON.stringify(details), updatedAt);
+    return { ...details, updatedAt };
   }
 
   put(id, payload, files) {

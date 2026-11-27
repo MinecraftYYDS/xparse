@@ -21,6 +21,8 @@ export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
   cacheOptions = {}, mediaLimit = 256_000_000, gifLimit = 32_000_000 } = {}) {
   const cache = new Cache(dir, cacheOptions);
   const jobs = new Map(), byPost = new Map(), limits = new Map(), downloads = new Map(), queue = [];
+  const detailTasks = new Map();
+  const detailsTTL = 10 * 60_000;
   let running = 0, converting = false;
   const gifQueue = [];
   async function gifTurn(fn) {
@@ -39,6 +41,7 @@ export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
     try {
       job.stage = 'reading';
       const post = await resolver(job.post);
+      if (post.details) cache.setDetails(job.post.id, post.details);
       const key = `${job.post.id}:${token()}`;
       for (let i = 0; i < post.media.length; i++) {
         job.stage = 'downloading'; job.item = i + 1; job.total = post.media.length; job.percent = null;
@@ -130,7 +133,8 @@ export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
     try { return JSON.parse(s) ?? {}; } catch { throw new Problem('无效请求。', 400); }
   }
   function state({ id, stage, item, total, percent, result, error }) {
-    return { id, stage, item, total, percent, result, error };
+    const details = result && cache.getDetails(result.id);
+    return { id, stage, item, total, percent, result: details ? { ...result, details } : result, error };
   }
   async function serve(req, res, f, attachment, ip) {
     if (!f) throw new Problem('文件或分享链接不存在，或已过期。', 404);
@@ -183,6 +187,33 @@ export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
         rate(ip, 'parse', 12);
         const { url } = await body(req);
         return send(res, 200, state(submit(parseLink(typeof url === 'string' ? url : ''))));
+      }
+      const detailsRoute = /^\/api\/details\/(\d{1,20})$/.exec(pathname);
+      if (read && detailsRoute) {
+        rate(ip, 'details', 12);
+        const id = detailsRoute[1];
+        const post = cache.latest(id);
+        if (!post) throw new Problem('请先解析帖子。', 404);
+        const old = cache.getDetails(id);
+        if (old && cache.clock() - old.updatedAt < detailsTTL) return send(res, 200, old);
+        if (!detailTasks.has(id)) {
+          if (detailTasks.size >= 4) {
+            if (old) return send(res, 200, { ...old, stale: true });
+            throw new Problem('数据更新繁忙，请稍后重试。', 503);
+          }
+          const handle = /^[a-z0-9_]{1,15}$/i.test(post.handle ?? '') ? post.handle : undefined;
+          detailTasks.set(id, Promise.resolve().then(async () => {
+            const latest = await resolver({ id, handle }, { metadataOnly: true });
+            if (!latest.details) throw new Problem('暂时无法获取帖子数据。');
+            return cache.setDetails(id, latest.details);
+          }).finally(() => detailTasks.delete(id)));
+        }
+        try {
+          return send(res, 200, await detailTasks.get(id));
+        } catch (e) {
+          if (old) return send(res, 200, { ...old, stale: true });
+          throw e;
+        }
       }
       const route = /^\/(api\/job|api\/link|media|d)\/([A-Za-z0-9_-]{24})$/.exec(pathname);
       if (route) {

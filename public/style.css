@@ -26,6 +26,13 @@ progress{width:100%;height:9px;accent-color:#78982f}
 #error,.warning{color:var(--err)}
 .result-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
 h2,#handle{margin:0;overflow-wrap:anywhere}
+.post-meta{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:8px;color:var(--muted);font-size:13px}
+.post-meta a{color:inherit;text-underline-offset:3px}
+#post-counts{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 6px}
+#post-counts div{display:flex;gap:6px;align-items:baseline;padding:3px 9px;border-radius:8px;background:var(--soft);font-size:13px}
+#post-counts dt,#post-updated{color:var(--muted)}
+#post-counts dd{margin:0;font-weight:700;font-variant-numeric:tabular-nums}
+#post-updated{margin:0 0 14px;font-size:12px}
 #text{white-space:pre-wrap;overflow-wrap:anywhere}
 #media{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px}
 .tile{min-width:0;border:1px solid var(--line);border-radius:12px;overflow:hidden}

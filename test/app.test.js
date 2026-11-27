@@ -22,7 +22,8 @@ test('validates input and restricts media destinations', () => {
 
 test('resolver falls back and preserves every media type', async () => {
   const calls = [];
-  const data = { code: 200, status: { id: '20', text: 'body', media: { all: [
+  const data = { code: 200, status: { id: '20', text: 'body', created_timestamp: 1234,
+    likes: 0, replies: 2, reposts: 3, views: null, quotes: '4', media: { all: [
     { type: 'photo', url: 'https://pbs.twimg.com/media/test.jpg' },
     { type: 'video', url: 'https://video.twimg.com/ext_tw_video/test.mp4' },
     { type: 'gif', url: 'https://video.twimg.com/tweet_video/test.mp4' }
@@ -33,6 +34,9 @@ test('resolver falls back and preserves every media type', async () => {
   } });
   assert.deepEqual((await resolve({ id: '20', handle: 'jack' })).media.map(m => m.type), ['photo', 'video', 'gif']);
   assert.equal(calls[1][1], 'api.fxtwitter.com');
+  assert.deepEqual(await resolve({ id: '20' }, { metadataOnly: true }), {
+    details: { createdAt: 1234000, counts: { likes: 0, replies: 2, reposts: 3, quotes: 4 } }
+  });
 });
 
 test('evicts unpinned entries and never issues a lease shorter than one day', async () => {
@@ -68,9 +72,16 @@ test('creates a genuine GIF using FFmpeg', async () => {
 
 test('job, cache hit, link and range download work together', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'xparse-http-'));
-  let calls = 0, now = DAY;
+  let calls = 0, detailCalls = 0, now = DAY;
   const server = await createApp({ dir, mediaLimit: 100, cacheOptions: { clock: () => now },
-    resolver: async () => { calls++; return { author: 'Test', text: 'example', media: [{ type: 'video' }] }; },
+    resolver: async (_, { metadataOnly } = {}) => {
+      if (metadataOnly) {
+        if (++detailCalls > 1) throw new Error('upstream unavailable');
+        return { details: { counts: { likes: 2 } } };
+      }
+      calls++;
+      return { author: 'Test', text: 'example', media: [{ type: 'video' }], details: { counts: { likes: 1 } } };
+    },
     downloader: async (_, path) => { await writeFile(path, '123456'); return { size: 6, format: 'mp4' }; } });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -95,6 +106,16 @@ test('job, cache hit, link and range download work together', async () => {
     const id = await finish(await (await post('/api/parse', options)).json());
     assert.equal((await (await post('/api/parse', options)).json()).stage, 'done');
     assert.equal(calls, 1);
+    assert.equal((await (await request('/api/details/20')).json()).counts.likes, 1);
+    now += 600_001;
+    assert.equal((await (await request('/api/details/20')).json()).counts.likes, 2);
+    assert.equal((await (await request('/api/details/20')).json()).updatedAt, now);
+    assert.equal(detailCalls, 1);
+    assert.equal(calls, 1);
+    now += 600_001;
+    assert.deepEqual(await (await request('/api/details/20')).json(), {
+      counts: { likes: 2 }, updatedAt: now - 600_001, stale: true
+    });
     const link = await (await post(`/api/link/${id}`)).json();
     assert.ok(link.expires >= now + DAY);
     const file = await request(link.url, { headers: { range: 'bytes=1-3' } });
