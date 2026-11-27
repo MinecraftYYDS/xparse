@@ -77,6 +77,8 @@ export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
       }
       const result = { id: job.post.id, text: post.text, author: post.author, handle: post.handle, media: attachments };
       cache.put(key, result, files);
+      try { cache.countParses(job.parseRequests); }
+      catch (e) { console.error('Stats write failed:', e.code ?? e.name); }
       job.result = result; job.stage = 'done'; job.percent = 100;
     } catch (e) {
       await Promise.allSettled(paths.map(p => rm(p, { force: true })));
@@ -96,23 +98,33 @@ export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
       void work(queue.shift()).finally(() => { running--; next(); });
     }
   }
-  function submit(post, refresh = false) {
+  function submit(post, refresh = false, count = false) {
     if (!refresh) {
       const cached = cache.latest(post.id);
-      if (cached) return { stage: 'done', result: cached, percent: 100 };
+      if (cached) {
+        if (count) cache.countParses(1);
+        return { stage: 'done', result: cached, percent: 100 };
+      }
     }
-    if (byPost.has(post.id)) return byPost.get(post.id);
+    if (byPost.has(post.id)) {
+      const job = byPost.get(post.id);
+      if (count) job.parseRequests++;
+      return job;
+    }
     if (queue.length >= 12) throw new Problem('解析队列已满，请稍后重试。', 503);
-    const job = { id: token(), stage: 'queued', post };
+    const job = { id: token(), stage: 'queued', post, parseRequests: Number(count) };
     jobs.set(job.id, job); byPost.set(post.id, job); queue.push(job); next();
     return job;
   }
 
-  const list = [['/', 'index.html', 'text/html'], ['/style.css', 'style.css', 'text/css'],
-    ['/app.js', 'app.js', 'text/javascript'], ['/favicon.svg', 'favicon.svg', 'image/svg+xml']];
+  const list = [['/', 'index.html', 'text/html'], ['/stats', 'stats.html', 'text/html'],
+    ['/style.css', 'style.css', 'text/css'], ['/stats.js', 'stats.js', 'text/javascript'],
+    ['/entry.js', 'entry.js', 'text/javascript'], ['/app.js', 'app.js', 'text/javascript'],
+    ['/favicon.svg', 'favicon.svg', 'image/svg+xml']];
   const staticFiles = new Map(await Promise.all(list.map(async ([path, filename, type]) => [path, [
     await readFile(new URL(filename, publicDir)), `${type}; charset=utf-8`
   ]])));
+  staticFiles.set('/autoparse', staticFiles.get('/'));
   function rate(ip, group, max) {
     const key = `${group}:${ip}`, now = Date.now();
     if (limits.size > 30_000 && !limits.has(key)) throw new Problem('请求繁忙，请稍后再试。', 429);
@@ -137,12 +149,12 @@ export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
     const details = result && cache.getDetails(result.id);
     return { id, stage, item, total, percent, result: details ? { ...result, details } : result, error };
   }
-  async function replyChain(id, first) {
+  async function replyChain(id, first, limit) {
     const posts = [], seen = new Set([id]);
     const deadline = AbortSignal.timeout(22_000);
     let next = first;
     let truncated = null;
-    while (next && posts.length < 10) {
+    while (next && posts.length < limit) {
       if (seen.has(next.id)) { truncated = 'cycle'; break; }
       seen.add(next.id);
       try {
@@ -159,7 +171,7 @@ export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
         break;
       }
     }
-    return { posts: posts.reverse(), truncated: truncated ?? (next ? 'limit' : null) };
+    return { posts: posts.reverse(), truncated: truncated ?? (next && limit > 1 ? 'limit' : null) };
   }
   async function serve(req, res, f, attachment, ip) {
     if (!f) throw new Problem('文件或分享链接不存在，或已过期。', 404);
@@ -200,7 +212,7 @@ export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
     res.setHeader('content-security-policy', "default-src 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
     const ip = String((trustProxy && req.headers['x-real-ip']) || req.socket.remoteAddress || '');
     try {
-      const { pathname } = new URL(req.url, 'http://localhost');
+      const { pathname, searchParams } = new URL(req.url, 'http://localhost');
       const method = req.method;
       const read = method === 'GET' || method === 'HEAD';
       if (read && staticFiles.has(pathname)) {
@@ -208,10 +220,11 @@ export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
         return res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache' }).end(method === 'HEAD' ? undefined : data);
       }
       if (read && pathname === '/healthz') return send(res, 200, { ok: true });
+      if (read && pathname === '/api/stats') return send(res, 200, cache.stats());
       if (method === 'POST' && pathname === '/api/parse') {
         rate(ip, 'parse', 12);
         const { url } = await body(req);
-        return send(res, 200, state(submit(parseLink(typeof url === 'string' ? url : ''))));
+        return send(res, 200, state(submit(parseLink(typeof url === 'string' ? url : ''), false, true)));
       }
       const detailsRoute = /^\/api\/details\/(\d{1,20})$/.exec(pathname);
       if (read && detailsRoute) {
@@ -242,16 +255,18 @@ export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
       }
       const replyRoute = /^\/api\/replies\/(\d{1,20})$/.exec(pathname);
       if (method === 'GET' && replyRoute) {
-        rate(ip, 'replies', 6);
+        const preview = searchParams.get('mode') === 'parent';
+        rate(ip, preview ? 'parent-preview' : 'replies', preview ? 12 : 6);
         const id = replyRoute[1];
         if (!cache.latest(id)) throw new Problem('请先解析帖子。', 404);
         const first = cache.getDetails(id)?.replyTo;
         if (!first) return send(res, 200, { posts: [], truncated: null });
-        if (!replyTasks.has(id)) {
+        const key = `${id}:${Number(preview)}`;
+        if (!replyTasks.has(key)) {
           if (replyTasks.size >= 3) throw new Problem('回复链查询繁忙，请稍后重试。', 503);
-          replyTasks.set(id, replyChain(id, first).finally(() => replyTasks.delete(id)));
+          replyTasks.set(key, replyChain(id, first, preview ? 1 : 10).finally(() => replyTasks.delete(key)));
         }
-        return send(res, 200, await replyTasks.get(id));
+        return send(res, 200, await replyTasks.get(key));
       }
       const route = /^\/(api\/job|api\/link|media|d)\/([A-Za-z0-9_-]{24})$/.exec(pathname);
       if (route) {

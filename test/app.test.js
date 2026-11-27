@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
+import { runInNewContext } from 'node:vm';
+import { autoPost, bookmarkCode } from '../public/entry.js';
 import { createApp } from '../src/server.js';
 import { convertGif } from '../src/media.js';
 import { Cache, DAY } from '../src/cache.js';
@@ -18,6 +20,40 @@ test('validates input and restricts media destinations', () => {
   }
   assert.throws(() => cdnUrl('http://video.twimg.com/tweet_video/test.mp4', 'video'));
   assert.throws(() => cdnUrl('https://127.0.0.1/media/test.png', 'photo'));
+});
+
+test('autoparse formats and bookmark navigation', () => {
+  const expected = 'https://x.com/Tsukiscarlet/status/2126235940213625262';
+  assert.equal(autoPost('?xurl=x.com/Tsukiscarlet/status/2126235940213625262'), expected);
+  assert.equal(autoPost('?url=Tsukiscarlet/status/2126235940213625262'), expected);
+  assert.equal(autoPost('?xurl='+encodeURIComponent(`${expected}/photo/1?s=20&test=1`)), expected);
+  assert.equal(autoPost('?xurl=https://example.org/user/status/20'), null);
+  assert.equal(autoPost('?url=home'), null);
+  const code = bookmarkCode('https://xparse.example').slice('javascript:'.length).replace(/\r?\n/g, '');
+  let called;
+  runInNewContext(code, { URL, location: { href: `${expected}/video/1?source=x` },
+    window: { open: (...args) => { called = args; } }, alert: () => assert.fail() });
+  assert.deepEqual(called, [`https://xparse.example/autoparse?xurl=${encodeURIComponent(expected)}`, '_blank', 'noopener,noreferrer']);
+  runInNewContext(code, { URL, location: { href: 'https://x.com/home' },
+    window: { open: () => assert.fail() }, alert: () => { called = 'alert'; } });
+  assert.equal(called, 'alert');
+});
+
+test('statistics survive restart and roll over at midnight Beijing time', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'xparse-stats-'));
+  let now = Date.parse('2026-11-27T15:59:59Z');
+  let c = new Cache(dir, { clock: () => now });
+  try {
+    c.countParses(2);
+    assert.equal(c.stats().today, 2);
+    c.db.close();
+    now += 1000;
+    c = new Cache(dir, { clock: () => now });
+    assert.equal(c.stats().total, 2);
+    assert.equal(c.stats().today, 0);
+    c.countParses(1);
+    assert.deepEqual(c.stats(), { cacheBytes: 0, cacheLimit: 50_000_000_000, total: 3, today: 1, date: '2026-11-28' });
+  } finally { c.db.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
 test('resolver falls back and preserves every media type', async () => {
@@ -106,6 +142,9 @@ test('job, cache hit, link and range download work together', async () => {
     const id = await finish(await (await post('/api/parse', options)).json());
     assert.equal((await (await post('/api/parse', options)).json()).stage, 'done');
     assert.equal(calls, 1);
+    assert.equal((await (await request('/api/stats')).json()).total, 2);
+    assert.equal((await request('/stats')).status, 200);
+    assert.equal((await request('/autoparse?url=jack/status/20')).status, 200);
     assert.equal((await (await request('/api/details/20')).json()).counts.likes, 1);
     now += 600_001;
     assert.equal((await (await request('/api/details/20')).json()).counts.likes, 2);
@@ -153,6 +192,10 @@ test('reply chain returns ancestors in order without downloading their media, an
       body: JSON.stringify({ url: 'https://x.com/user3/status/3' }) })).json();
     if (parsed.stage !== 'done') parsed = await (await request(`/api/job/${parsed.id}`)).json();
     assert.equal(parsed.result.details.replyTo.id, '2');
+    const preview = await (await request('/api/replies/3?mode=parent')).json();
+    assert.deepEqual(preview.posts.map(p => p.id), ['2']);
+    assert.equal(preview.truncated, null);
+    visits.length = 0;
     const chain = await (await request('/api/replies/3')).json();
     assert.deepEqual(visits, ['2', '1']);
     assert.deepEqual(chain.posts.map(p => [p.id, p.hasMedia]), [['1', false], ['2', true]]);

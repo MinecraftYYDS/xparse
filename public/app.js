@@ -1,3 +1,5 @@
+import { autoPost, bookmarkCode } from './entry.js';
+
 const el = (id) => document.getElementById(id);
 const theme = el('theme');
 function setTheme(value) {
@@ -26,9 +28,21 @@ async function wait(data, seq) {
   while (seq === current) {
     if (data.stage === 'error') throw new Error(data.error);
     el('progress').hidden = false;
-    el('stage').textContent = `${stages[data.stage] ?? ''}${data.total ? ` · ${data.item}/${data.total}` : ''}${data.percent != null ? ` · ${data.percent}%` : ''}`;
-    if (data.percent == null) el('bar').removeAttribute('value');
+    const label = data.stage === 'done' ? '解析完成' : `${stages[data.stage] ?? ''}${data.total ? ` · ${data.item}/${data.total}` : ''}`;
+    if (el('stage').textContent !== label) el('stage').textContent = label;
+    el('progress-value').textContent = data.stage === 'done' ? '完成' : data.percent != null ? `${data.percent}%` : '进行中';
+    el('progress').dataset.stage = data.stage;
+    if (data.stage === 'done') el('bar').value = 100;
+    else if (data.percent == null) el('bar').removeAttribute('value');
     else el('bar').value = data.percent;
+    const steps = ['reading', 'downloading', 'converting', 'done'];
+    for (const node of el('progress-steps').children) {
+      const step = node.dataset.step;
+      if (step === 'converting' && data.stage === step) node.hidden = false;
+      if (step === data.stage) node.setAttribute('aria-current', 'step');
+      else node.removeAttribute('aria-current');
+      node.classList.toggle('done-step', steps.indexOf(step) < steps.indexOf(data.stage));
+    }
     if (data.stage === 'done') return data.result;
     await new Promise(r => setTimeout(r, 1000));
     data = await api(`/api/job/${data.id}`);
@@ -80,6 +94,7 @@ function setupReplies(result, details, seq, view) {
   if (!details?.replyTo) { section.hidden = true; return; }
   section.hidden = false;
   const active = () => seq === current && view === rendered;
+  let requestId = 0, expanded = false, direct;
   const message = (text) => { status.textContent = text; status.hidden = !text; };
   async function full(post) {
     return wait(await api('/api/parse', { url: postUrl(post) }), seq);
@@ -87,7 +102,10 @@ function setupReplies(result, details, seq, view) {
   function row(post, expanded) {
     const item = document.createElement('li');
     item.className = 'reply-post';
-    if (post.id === result.id) item.setAttribute('aria-current', 'true');
+    const avatar = document.createElement('span');
+    avatar.className = 'reply-avatar';
+    avatar.setAttribute('aria-hidden', 'true');
+    avatar.textContent = [...(post.author || post.handle || '?').trim()][0]?.toUpperCase() || '?';
     const name = document.createElement('strong');
     name.textContent = [post.author, post.handle && `@${post.handle}`].filter(Boolean).join(' · ') || '公开帖子';
     const meta = document.createElement('div');
@@ -99,7 +117,7 @@ function setupReplies(result, details, seq, view) {
     meta.append(link);
     const text = document.createElement('p');
     text.className = 'reply-text'; text.textContent = post.text;
-    item.append(name, meta, text);
+    item.append(avatar, name, meta, text);
     if (expanded && post.details?.counts) {
       const metrics = document.createElement('div');
       metrics.className = 'reply-meta';
@@ -129,27 +147,56 @@ function setupReplies(result, details, seq, view) {
     }
     return item;
   }
+  function paint(posts) {
+    list.replaceChildren(...posts.map(post => row(post, post === direct && Boolean(direct?.media))));
+    list.hidden = !posts.length;
+    el('current-post').classList.toggle('connected-post', Boolean(posts.length));
+  }
   async function open(isChain) {
+    const request = ++requestId;
     parent.disabled = chain.disabled = true;
-    list.hidden = true; list.replaceChildren();
     message(isChain ? '正在查找回复上下文…' : '正在解析被回复帖…');
     try {
       const data = isChain ? await api(`/api/replies/${result.id}`) : await full(details.replyTo);
-      if (!active() || !data) return;
-      const posts = isChain ? [...data.posts, { ...result, details }] : [data];
-      list.replaceChildren(...posts.map(post => row(post, !isChain)));
-      list.hidden = false;
+      if (!active() || request !== requestId || !data) return;
       if (isChain) {
-        const warning = data.truncated === 'limit' ? '最多显示向上的 10 条回复。'
-          : data.truncated ? '部分较早的帖子不可用，已保留查到的内容。' : '';
-        message(warning);
-      } else message('');
-    } catch (e) { if (active()) message(e.message); }
-    finally { if (active()) parent.disabled = chain.disabled = false; }
+        direct ??= data.posts.at(-1)?.id === details.replyTo.id ? data.posts.at(-1) : undefined;
+        paint(data.posts.length ? data.posts.map(post => post.id === direct?.id ? direct : post) : direct ? [direct] : []);
+        expanded = true;
+        chain.textContent = '收起回复链';
+        chain.setAttribute('aria-expanded', 'true');
+        message(data.truncated === 'limit' ? '已到显示上限：仅展示最近的 10 条上文。'
+          : data.truncated ? '↳ 更早的帖子不可用，以下是已找到的对话。' : '');
+      } else {
+        direct = data;
+        paint([direct]);
+        expanded = false;
+        chain.textContent = '展开回复链';
+        chain.setAttribute('aria-expanded', 'false');
+        message('');
+      }
+    } catch (e) { if (active() && request === requestId) message(e.message); }
+    finally { if (active() && request === requestId) parent.disabled = chain.disabled = false; }
   }
   parent.disabled = chain.disabled = false;
   parent.onclick = () => open(false);
-  chain.onclick = () => open(true);
+  chain.textContent = '展开回复链';
+  chain.setAttribute('aria-expanded', 'false');
+  chain.onclick = () => {
+    if (!expanded) return open(true);
+    expanded = false;
+    chain.textContent = '展开回复链';
+    chain.setAttribute('aria-expanded', 'false');
+    paint(direct ? [direct] : []);
+    message('');
+  };
+  const preview = requestId;
+  void api(`/api/replies/${result.id}?mode=parent`).then(data => {
+    if (!active() || preview !== requestId) return;
+    direct = data.posts[0];
+    if (direct) paint([direct]);
+    else if (data.truncated) message('直接被回复的帖子暂不可用。');
+  }).catch(() => {});
 }
 function show(result) {
   const view = ++rendered, seq = current;
@@ -160,12 +207,15 @@ function show(result) {
   el('post-link').href = postUrl(result);
   el('reply-posts').replaceChildren();
   el('reply-posts').hidden = el('reply-status').hidden = true;
+  el('current-post').classList.remove('connected-post');
+  el('result-label').textContent = result.details?.replyTo ? '当前回复' : '解析结果';
   renderDetails(result.details);
   setupReplies(result, result.details, seq, view);
   if (!result.details || !Object.hasOwn(result.details, 'replyTo') || Date.now() - result.details.updatedAt >= 600_000) {
     void api(`/api/details/${result.id}`).then(details => {
       if (seq === current && view === rendered) {
         renderDetails(details);
+        el('result-label').textContent = details.replyTo ? '当前回复' : '解析结果';
         if (details.replyTo?.id !== result.details?.replyTo?.id) setupReplies(result, details, seq, view);
       }
     }).catch(() => {
@@ -236,6 +286,7 @@ el('form').onsubmit = async (e) => {
   error('');
   el('result').hidden = true;
   el('parse').disabled = true;
+  el('progress-steps').querySelector('[data-step=converting]').hidden = true;
   try {
     const initial = await api('/api/parse', { url: el('url').value });
     const result = await wait(initial, seq);
@@ -243,3 +294,31 @@ el('form').onsubmit = async (e) => {
   } catch (e) { error(e.message); el('progress').hidden = true; }
   finally { el('parse').disabled = false; }
 };
+
+const bookmark = el('bookmark');
+const script = bookmarkCode(location.origin).replace(/\r?\n/g, '');
+const mobile = navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+el('bookmark-help').hidden = Boolean(mobile);
+bookmark.href = script;
+function bookmarkMessage(text) {
+  el('bookmark-status').hidden = false;
+  el('bookmark-status').textContent = text;
+}
+bookmark.onclick = event => {
+  event.preventDefault();
+  bookmarkMessage('请拖到书签栏，不要在本站直接点击运行。');
+};
+el('bookmark-copy').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(script);
+    bookmarkMessage('已复制。新建书签，名称填「点我𝕏解析」，网址粘贴脚本（保留 javascript: 开头）。');
+  } catch { bookmarkMessage('无法复制，请用拖动方式添加。'); }
+};
+if (location.pathname === '/autoparse') {
+  const url = autoPost(location.search);
+  if (url) {
+    el('url').value = url;
+    el('form').requestSubmit();
+  } else error('自动解析链接无效，请输入公开的 X 帖子链接。');
+}

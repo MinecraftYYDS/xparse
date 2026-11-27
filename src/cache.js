@@ -27,6 +27,10 @@ export class Cache {
       CREATE TABLE IF NOT EXISTS post_details (
         id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS parse_stats (
+        id INTEGER PRIMARY KEY CHECK(id=1), total INTEGER NOT NULL,
+        day TEXT NOT NULL, daily INTEGER NOT NULL
+      );
       CREATE INDEX IF NOT EXISTS files_post ON files(post);
       CREATE INDEX IF NOT EXISTS posts_expiry ON posts(expires);
       CREATE INDEX IF NOT EXISTS shares_expiry ON shares(expires);`);
@@ -41,6 +45,23 @@ export class Cache {
   }
 
   path(id) { return join(this.mediaDir, id); }
+
+  statsDay() { return new Date(this.clock() + 8 * 3_600_000).toISOString().slice(0, 10); }
+
+  stats() {
+    const row = this.db.prepare('SELECT total,day,daily FROM parse_stats WHERE id=1').get();
+    const date = this.statsDay();
+    return { cacheBytes: this.bytes, cacheLimit: this.cap, total: row?.total ?? 0,
+      today: row?.day === date ? row.daily : 0, date };
+  }
+
+  countParses(count) {
+    if (!count) return;
+    this.db.prepare(`INSERT INTO parse_stats VALUES(1,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET total=total+excluded.total, day=excluded.day,
+      daily=CASE WHEN parse_stats.day=excluded.day THEN daily+excluded.daily ELSE excluded.daily END`)
+      .run(count, this.statsDay(), count);
+  }
 
   sweep() {
     this.db.prepare('DELETE FROM shares WHERE expires<=?').run(this.clock());

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>站点统计 · XParse</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/stats.js"></script>
+</head>
+<body>
+  <header class="wrap top"><a class="brand" href="/"><img src="/favicon.svg" width="32" height="32" alt="">XParse</a>
+    <a class="soft button" href="/">返回解析</a></header>
+  <main class="wrap">
+    <section class="hero"><div class="eyebrow">公开 · 只读</div><h1>站点统计</h1>
+      <p>解析成功才计数，命中缓存也算；今日按北京时间计算。</p></section>
+    <section class="panel" aria-label="站点指标">
+      <dl class="stats-grid">
+        <div><dt>缓存使用</dt><dd id="stats-cache">—</dd><progress id="stats-capacity" max="100" aria-label="缓存使用比例"></progress></div>
+        <div><dt>总解析次数</dt><dd id="stats-total">—</dd></div>
+        <div><dt>今日解析次数</dt><dd id="stats-today">—</dd></div>
+      </dl>
+      <p id="stats-status" role="status">正在读取统计…</p>
+    </section>
+  </main>
+</body>
+</html>

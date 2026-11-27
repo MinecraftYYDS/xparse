@@ -7,7 +7,7 @@
   <title>XParse · X 帖子解析</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/style.css">
-  <script src="/app.js" defer></script>
+  <script type="module" src="/app.js"></script>
 </head>
 <body>
   <header class="wrap top"><a class="brand" href="/"><img src="/favicon.svg" width="32" height="32" alt="">XParse</a>
@@ -24,11 +24,34 @@
         <div class="form-row"><input id="url" type="url" autocomplete="off" maxlength="512"
           placeholder="https://x.com/用户名/status/…" required><button id="parse">解析帖子 <span aria-hidden="true">↗</span></button></div>
       </form>
-      <div id="progress" hidden><p id="stage" role="status"></p><progress id="bar" max="100" aria-label="解析进度"></progress></div>
+      <div id="progress" class="progress-panel" hidden>
+        <div class="progress-head"><p id="stage" role="status"></p><span id="progress-value" aria-hidden="true"></span></div>
+        <progress id="bar" max="100" aria-label="当前阶段进度"></progress>
+        <ol id="progress-steps" aria-label="解析步骤">
+          <li data-step="reading">读取帖子</li><li data-step="downloading">下载媒体</li>
+          <li data-step="converting" hidden>转换 GIF</li><li data-step="done">完成</li>
+        </ol>
+      </div>
       <p id="error" role="alert" hidden></p>
+      <details id="bookmark-help" class="bookmark-help" hidden>
+        <summary>在 𝕏 上一键解析</summary>
+        <p>把「点我𝕏解析」拖到浏览器书签栏。打开一条 𝕏 帖子后，点击该书签即可在新标签页解析。</p>
+        <a id="bookmark" class="soft button" draggable="true">点我𝕏解析</a>
+        <button id="bookmark-copy" type="button" class="soft">复制书签脚本</button>
+        <p id="bookmark-status" role="status" hidden></p>
+      </details>
     </section>
     <article class="panel result" id="result" hidden>
-      <div class="result-head"><div><div class="eyebrow">解析结果</div><h2 id="author"></h2><p id="handle"></p></div>
+      <section id="reply-context" hidden aria-label="回复上下文">
+        <div class="reply-actions">
+          <button class="soft" id="reply-chain" type="button" aria-controls="reply-posts" aria-expanded="false">展开回复链</button>
+          <button class="soft" id="reply-parent" type="button">解析被回复帖</button>
+        </div>
+        <p id="reply-status" role="status" hidden></p>
+        <ol id="reply-posts" hidden></ol>
+      </section>
+      <div id="current-post">
+      <div class="result-head"><div><div class="eyebrow" id="result-label">解析结果</div><h2 id="author"></h2><p id="handle"></p></div>
         <button class="soft" id="copy-text" type="button">复制正文</button></div>
       <div class="post-meta"><time id="post-date" hidden></time>
         <a id="post-link" target="_blank" rel="noopener noreferrer">查看原帖 ↗</a></div>
@@ -36,16 +59,9 @@
       <dl id="post-counts" hidden></dl>
       <p id="post-updated" role="status" hidden></p>
       <div id="media"></div>
-      <section id="reply-context" hidden aria-label="回复上下文">
-        <div class="reply-actions">
-          <button class="soft" id="reply-parent" type="button">解析被回复帖</button>
-          <button class="soft" id="reply-chain" type="button">展开回复链</button>
-        </div>
-        <p id="reply-status" role="status" hidden></p>
-        <ol id="reply-posts" hidden></ol>
-      </section>
+      </div>
     </article>
   </main>
-  <footer class="wrap"><span>XParse</span><span>请仅下载你有权保存的公开内容。</span></footer>
+  <footer class="wrap"><a href="/stats">站点统计</a><span>请仅下载你有权保存的公开内容。</span></footer>
 </body>
 </html>

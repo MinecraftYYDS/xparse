@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node src/server.js",
-    "check": "node --check src/server.js && node --check src/providers.js && node --check src/cache.js && node --check src/media.js && node --check public/app.js",
+    "check": "node --check src/server.js && node --check src/providers.js && node --check src/cache.js && node --check src/media.js && node --check public/app.js && node --check public/entry.js && node --check public/stats.js",
     "test": "node --test"
   },
   "dependencies": {
