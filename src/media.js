@@ -12,11 +12,13 @@ const types = {
 };
 
 const proxies = new Map();
-export async function download(item, path, max, proxy, onProgress, fetcher = undiciFetch) {
+export async function download(item, path, max, proxy, onProgress, fetcher = undiciFetch,
+  relay = process.env.MEDIA_RELAY_URL) {
   const u = cdnUrl(item.url, item.type);
-  if (proxy && !proxies.has(proxy)) proxies.set(proxy, new ProxyAgent(proxy));
-  const res = await fetcher(u, { signal: AbortSignal.timeout(45_000), redirect: 'error',
-    headers: { 'accept-encoding': 'identity' }, dispatcher: proxies.get(proxy) });
+  const target = relay ? new URL(`/${item.type === 'photo' ? 'image' : 'video'}${u.pathname}${u.search}`, relay) : u;
+  if (!relay && proxy && !proxies.has(proxy)) proxies.set(proxy, new ProxyAgent(proxy));
+  const res = await fetcher(target, { signal: AbortSignal.timeout(45_000), redirect: 'error',
+    headers: { 'accept-encoding': 'identity' }, dispatcher: relay ? undefined : proxies.get(proxy) });
   const format = types[res.headers.get('content-type')?.split(';')[0]];
   const total = Number(res.headers.get('content-length')) || null;
   if (!res.ok || !res.body || !format || (item.type !== 'photo') !== (format === 'mp4') || total > max) {
