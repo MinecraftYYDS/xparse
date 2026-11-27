@@ -104,10 +104,10 @@ export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
     return job;
   }
 
-  const list = ['/','/style.css','/app.js'];
-  const staticFiles = new Map(await Promise.all(list.map(async (path, i) => [path, [
-    await readFile(new URL(i ? path.slice(1) : 'index.html', publicDir)),
-    ['text/html', 'text/css', 'text/javascript'][i] + '; charset=utf-8'
+  const list = [['/', 'index.html', 'text/html'], ['/style.css', 'style.css', 'text/css'],
+    ['/app.js', 'app.js', 'text/javascript'], ['/favicon.svg', 'favicon.svg', 'image/svg+xml']];
+  const staticFiles = new Map(await Promise.all(list.map(async ([path, filename, type]) => [path, [
+    await readFile(new URL(filename, publicDir)), `${type}; charset=utf-8`
   ]])));
   function rate(ip, group, max) {
     const key = `${group}:${ip}`, now = Date.now();

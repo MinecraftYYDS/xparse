@@ -5,8 +5,7 @@ body{margin:0;min-height:100vh;background:var(--base);color:var(--ink);font:16px
 .wrap{width:min(920px,calc(100% - 44px));margin-inline:auto}
 .top,footer{display:flex;align-items:center;justify-content:space-between;gap:14px;padding-block:20px}
 .top{border-bottom:1px solid var(--line)}
-.brand{font-size:21px;font-weight:850;color:inherit;text-decoration:none;letter-spacing:-.04em}
-.brand span{background:var(--acid);color:#191b15;border-radius:9px;padding:0 6px;margin-right:5px}
+.brand{display:inline-flex;align-items:center;gap:8px;font-size:21px;font-weight:850;color:inherit;text-decoration:none;letter-spacing:-.04em}
 main{flex:1}
 .hero{padding:68px 0 30px}
 .eyebrow{font-size:12px;font-weight:750;color:var(--muted);letter-spacing:.12em}

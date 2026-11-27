@@ -86,6 +86,11 @@ test('job, cache hit, link and range download work together', async () => {
     return job.result.media[0].download;
   }
   try {
+    const icon = await request('/favicon.svg');
+    assert.equal(icon.status, 200);
+    assert.match(icon.headers.get('content-type'), /^image\/svg\+xml\b/);
+    assert.match(await icon.text(), /^<svg\b/);
+    assert.match(await (await request('/')).text(), /rel="icon"[^>]+href="\/favicon\.svg"/);
     const options = { url: 'https://x.com/jack/status/20' };
     const id = await finish(await (await post('/api/parse', options)).json());
     assert.equal((await (await post('/api/parse', options)).json()).stage, 'done');
