@@ -233,7 +233,8 @@ export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
         const post = cache.latest(id);
         if (!post) throw new Problem('请先解析帖子。', 404);
         const old = cache.getDetails(id);
-        if (old && Object.hasOwn(old, 'replyTo') && cache.clock() - old.updatedAt < detailsTTL) return send(res, 200, old);
+        if (old && Object.hasOwn(old, 'replyTo') && Object.hasOwn(old, 'quoteTo') &&
+            cache.clock() - old.updatedAt < detailsTTL) return send(res, 200, old);
         if (!detailTasks.has(id)) {
           if (detailTasks.size >= 4) {
             if (old) return send(res, 200, { ...old, stale: true });
@@ -252,6 +253,15 @@ export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
           if (old) return send(res, 200, { ...old, stale: true });
           throw e;
         }
+      }
+      const quoteRoute = /^\/api\/quote\/(\d{1,20})$/.exec(pathname);
+      if (method === 'POST' && quoteRoute) {
+        rate(ip, 'quote', 24);
+        const id = quoteRoute[1];
+        if (!cache.latest(id)) throw new Problem('请先解析帖子。', 404);
+        const target = cache.getDetails(id)?.quoteTo;
+        if (!target || target.id === id) throw new Problem('找不到可解析的引用。', 404);
+        return send(res, 200, state(submit(target)));
       }
       const replyRoute = /^\/api\/replies\/(\d{1,20})$/.exec(pathname);
       if (method === 'GET' && replyRoute) {

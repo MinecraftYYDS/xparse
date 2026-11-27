@@ -61,8 +61,18 @@ function normalize(data, id, vx, { metadataOnly, summaryOnly }) {
   const replyTo = typeof parentId === 'string' && /^\d{1,20}$/.test(parentId) && parentId !== id
     ? { id: parentId, handle: /^[a-z0-9_]{1,15}$/i.test(parentHandle ?? '') ? parentHandle : undefined }
     : null;
+  const quote = vx ? p.qrt : p.quote;
+  const quoteLink = vx ? p.qrtURL ?? quote?.tweetURL : quote?.url;
+  let quoted;
+  try { if (typeof quoteLink === 'string') quoted = parseLink(quoteLink); } catch {}
+  const quoteId = vx ? quote?.tweetID ?? quoted?.id : quote?.id ?? quoted?.id;
+  const quoteHandle = (vx ? quote?.user_screen_name : quote?.author?.screen_name) ?? quoted?.handle;
+  const quoteTo = typeof quoteId === 'string' && /^\d{1,20}$/.test(quoteId)
+    ? { id: quoteId, handle: /^[a-z0-9_]{1,15}$/i.test(quoteHandle ?? '') ? quoteHandle : undefined }
+    : null;
   const details = {
     replyTo,
+    quoteTo,
     createdAt: Number.isFinite(time) && time > 0 && time < 8.64e15 ? time : null,
     counts: Object.fromEntries(Object.entries(counters).flatMap(([key, value]) => {
       const n = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;

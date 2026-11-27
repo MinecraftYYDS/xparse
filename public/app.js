@@ -24,9 +24,18 @@ async function api(path, body) {
   if (!r.ok) throw new Error(data.error ?? '服务暂不可用。');
   return data;
 }
-async function wait(data, seq) {
+async function wait(data, seq, inlineStatus) {
   while (seq === current) {
     if (data.stage === 'error') throw new Error(data.error);
+    if (inlineStatus) {
+      if (!inlineStatus.isConnected) return;
+      if (data.stage === 'done') return data.result;
+      inlineStatus.textContent = `${stages[data.stage] ?? '处理中'}${data.percent != null ? ` · ${data.percent}%` : ''}`;
+      await new Promise(r => setTimeout(r, 1000));
+      if (seq !== current || !inlineStatus.isConnected) return;
+      data = await api(`/api/job/${data.id}`);
+      continue;
+    }
     el('progress').hidden = false;
     const label = data.stage === 'done' ? '解析完成' : `${stages[data.stage] ?? ''}${data.total ? ` · ${data.item}/${data.total}` : ''}`;
     if (el('stage').textContent !== label) el('stage').textContent = label;
@@ -62,6 +71,67 @@ const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeSty
 let rendered = 0;
 function postUrl({ id, handle }) {
   return `https://x.com/${/^[a-z0-9_]{1,15}$/i.test(handle ?? '') ? handle : 'i/web'}/status/${id}`;
+}
+function setupQuote(result, details, seq, view) {
+  const section = el('quote-context');
+  const active = () => seq === current && view === rendered;
+  const seen = new Set([result.id]);
+  section.replaceChildren();
+  section.hidden = !details?.quoteTo;
+  if (section.hidden) return;
+
+  function level(container, source, target, depth) {
+    const status = document.createElement('p');
+    status.className = 'quote-status'; status.setAttribute('role', 'status');
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'soft'; button.textContent = '解析嵌套引用';
+    container.append(status, button);
+    status.hidden = true;
+    button.hidden = depth === 1;
+    if (depth > 10 || seen.has(target.id)) {
+      button.hidden = false; button.remove();
+      status.hidden = false;
+      status.textContent = depth > 10 ? '已达到 10 层引用上限。' : '发现重复引用，已停止展开。';
+      return;
+    }
+    async function load() {
+      button.disabled = true; status.hidden = false; status.textContent = '正在解析引用…';
+      try {
+        const initial = await api(`/api/quote/${source}`, {});
+        const post = await wait(initial, seq, status);
+        if (!post || !active() || !status.isConnected) return;
+        if (post.id !== target.id || seen.has(post.id)) throw new Error('引用关系已变化，或出现重复引用。');
+        seen.add(post.id);
+        status.remove(); button.remove();
+        const card = document.createElement('article'); card.className = 'quote-card';
+        const label = document.createElement('div'); label.className = 'eyebrow'; label.textContent = `引用 · 第 ${depth} 层`;
+        const name = document.createElement('strong');
+        name.textContent = post.author || (post.handle ? `@${post.handle}` : '公开帖子');
+        const link = document.createElement('a');
+        link.href = postUrl(post); link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = '查看原帖 ↗';
+        const text = document.createElement('p');
+        text.className = 'reply-text'; text.textContent = post.text;
+        card.append(label, name, link, text);
+        const media = document.createElement('div'); media.className = 'reply-media';
+        const paint = value => media.replaceChildren(...mediaTiles(value, { onUpdate: paint }));
+        if (post.media.length) { paint(post); card.append(media); }
+        container.append(card);
+        let info = post.details;
+        if (!info || !Object.hasOwn(info, 'quoteTo')) {
+          try { info = await api(`/api/details/${post.id}`); } catch {}
+        }
+        if (!active() || !card.isConnected || !info?.quoteTo) return;
+        level(container, post.id, info.quoteTo, depth + 1);
+      } catch {
+        if (!active() || !status.isConnected) return;
+        status.textContent = '引用暂不可用，可能已删除、设为私密或上游请求失败。';
+        button.hidden = false; button.textContent = depth === 1 ? '重试解析引用' : '解析嵌套引用';
+      } finally { button.disabled = false; }
+    }
+    button.onclick = load;
+    if (depth === 1) void load();
+  }
+  level(section, result.id, details.quoteTo, 1);
 }
 function renderDetails(details) {
   const date = el('post-date');
@@ -211,12 +281,15 @@ function show(result) {
   el('result-label').textContent = result.details?.replyTo ? '当前回复' : '解析结果';
   renderDetails(result.details);
   setupReplies(result, result.details, seq, view);
-  if (!result.details || !Object.hasOwn(result.details, 'replyTo') || Date.now() - result.details.updatedAt >= 600_000) {
+  setupQuote(result, result.details, seq, view);
+  if (!result.details || !Object.hasOwn(result.details, 'replyTo') || !Object.hasOwn(result.details, 'quoteTo') ||
+      Date.now() - result.details.updatedAt >= 600_000) {
     void api(`/api/details/${result.id}`).then(details => {
       if (seq === current && view === rendered) {
         renderDetails(details);
         el('result-label').textContent = details.replyTo ? '当前回复' : '解析结果';
         if (details.replyTo?.id !== result.details?.replyTo?.id) setupReplies(result, details, seq, view);
+        if (details.quoteTo?.id !== result.details?.quoteTo?.id) setupQuote(result, details, seq, view);
       }
     }).catch(() => {
       if (seq === current && view === rendered && result.details) renderDetails({ ...result.details, stale: true });

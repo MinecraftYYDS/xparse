@@ -59,7 +59,8 @@ test('statistics survive restart and roll over at midnight Beijing time', async 
 test('resolver falls back and preserves every media type', async () => {
   const calls = [];
   const data = { code: 200, status: { id: '20', text: 'body', created_timestamp: 1234,
-    likes: 0, replies: 2, reposts: 3, views: null, quotes: '4', media: { all: [
+    likes: 0, replies: 2, reposts: 3, views: null, quotes: '4',
+    quote: { id: '21', author: { screen_name: 'quoted' }, quote: { id: '22' } }, media: { all: [
     { type: 'photo', url: 'https://pbs.twimg.com/media/test.jpg' },
     { type: 'video', url: 'https://video.twimg.com/ext_tw_video/test.mp4' },
     { type: 'gif', url: 'https://video.twimg.com/tweet_video/test.mp4' }
@@ -71,7 +72,8 @@ test('resolver falls back and preserves every media type', async () => {
   assert.deepEqual((await resolve({ id: '20', handle: 'jack' })).media.map(m => m.type), ['photo', 'video', 'gif']);
   assert.equal(calls[1][1], 'api.fxtwitter.com');
   assert.deepEqual(await resolve({ id: '20' }, { metadataOnly: true }), {
-    details: { replyTo: null, createdAt: 1234000, counts: { likes: 0, replies: 2, reposts: 3, quotes: 4 } }
+    details: { replyTo: null, quoteTo: { id: '21', handle: 'quoted' },
+      createdAt: 1234000, counts: { likes: 0, replies: 2, reposts: 3, quotes: 4 } }
   });
 });
 
@@ -113,10 +115,10 @@ test('job, cache hit, link and range download work together', async () => {
     resolver: async (_, { metadataOnly } = {}) => {
       if (metadataOnly) {
         if (++detailCalls > 1) throw new Error('upstream unavailable');
-        return { details: { replyTo: null, counts: { likes: 2 } } };
+        return { details: { replyTo: null, quoteTo: null, counts: { likes: 2 } } };
       }
       calls++;
-      return { author: 'Test', text: 'example', media: [{ type: 'video' }], details: { replyTo: null, counts: { likes: 1 } } };
+      return { author: 'Test', text: 'example', media: [{ type: 'video' }], details: { replyTo: null, quoteTo: null, counts: { likes: 1 } } };
     },
     downloader: async (_, path) => { await writeFile(path, '123456'); return { size: 6, format: 'mp4' }; } });
   server.listen(0, '127.0.0.1');
@@ -153,7 +155,7 @@ test('job, cache hit, link and range download work together', async () => {
     assert.equal(calls, 1);
     now += 600_001;
     assert.deepEqual(await (await request('/api/details/20')).json(), {
-      replyTo: null, counts: { likes: 2 }, updatedAt: now - 600_001, stale: true
+      replyTo: null, quoteTo: null, counts: { likes: 2 }, updatedAt: now - 600_001, stale: true
     });
     const link = await (await post(`/api/link/${id}`)).json();
     assert.ok(link.expires >= now + DAY);
@@ -204,6 +206,40 @@ test('reply chain returns ancestors in order without downloading their media, an
     const partial = await (await request('/api/replies/3')).json();
     assert.deepEqual(partial.posts.map(p => p.id), ['2']);
     assert.equal(partial.truncated, 'unavailable');
+  } finally {
+    await new Promise(r => server.close(r));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('quote endpoint resolves one hop and does not count automatic quotes as user parses', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'xparse-quotes-'));
+  const seen = [];
+  const server = await createApp({ dir, resolver: async ({ id }) => {
+    seen.push(id);
+    const next = { '10': '20', '20': '30', '30': '30' }[id];
+    return { text: id, author: 'Test', media: [], details: { replyTo: null, quoteTo: next ? { id: next } : null } };
+  } });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const request = (path, opts) => fetch(`http://127.0.0.1:${server.address().port}${path}`, opts);
+  async function finish(response) {
+    let data = await response.json();
+    if (data.stage !== 'done') data = await (await request(`/api/job/${data.id}`)).json();
+    assert.equal(data.stage, 'done');
+    return data.result;
+  }
+  try {
+    await finish(await request('/api/parse', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: 'https://x.com/test/status/10' }) }));
+    const first = await finish(await request('/api/quote/10', { method: 'POST' }));
+    assert.equal(first.id, '20');
+    assert.equal(first.details.quoteTo.id, '30');
+    assert.deepEqual(seen, ['10', '20']);
+    const second = await finish(await request('/api/quote/20', { method: 'POST' }));
+    assert.equal(second.id, '30');
+    assert.equal((await request('/api/quote/30', { method: 'POST' })).status, 404);
+    assert.equal((await (await request('/api/stats')).json()).total, 1);
   } finally {
     await new Promise(r => server.close(r));
     await rm(dir, { recursive: true, force: true });
