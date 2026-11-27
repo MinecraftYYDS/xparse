@@ -379,10 +379,13 @@ function mediaTiles(result, { onUpdate }) {
       finally { share.disabled = false; }
     };
     actions.append(download, share);
-    tile.append(preview, actions);
+    const footer = document.createElement('div');
+    footer.className = 'tile-footer';
+    footer.append(actions);
+    tile.append(preview, footer);
     if (file.warning) {
       const note = document.createElement('p');
-      note.className = 'warning'; note.textContent = file.warning; tile.append(note);
+      note.className = 'warning'; note.textContent = file.warning; footer.append(note);
     }
     return tile;
   });

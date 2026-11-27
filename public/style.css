@@ -93,6 +93,11 @@ h2,#handle{margin:0;overflow-wrap:anywhere}
 .tile-wide{grid-column:1/-1}
 .tile img,.tile video{display:block;width:100%;height:auto;max-height:min(480px,78vh);object-fit:contain;background:#10120e}
 .tile-portrait:only-child img,.tile-portrait:only-child video{width:auto;max-width:100%;margin-inline:auto}
+@supports (grid-template-rows:subgrid){
+  .media-grid>.tile{display:grid;grid-row:span 2;grid-template-rows:subgrid;row-gap:0;align-self:stretch}
+  .media-grid>.tile>img,.media-grid>.tile>video{grid-row:1;align-self:stretch}
+  .media-grid .tile-footer{grid-row:2}
+}
 @container (max-width:520px){.media-grid .actions{padding:8px;gap:6px}.media-grid .actions a,.media-grid .actions button{font-size:13px;padding:6px 8px;white-space:normal;text-align:center}}
 .actions{display:flex;flex-wrap:wrap;gap:8px;padding:12px}
 .actions input{flex-basis:100%;font-size:13px}
