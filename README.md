@@ -1,19 +1,58 @@
 # XParse
 
-公开 X/Twitter 帖子的正文、图片、视频和 GIF 解析站。动图用 MP4 预览，用 FFmpeg 生成可下载、可分享的真实 GIF。
+XParse 是一个可自托管的 X / Twitter 帖子解析工具。粘贴公开帖子的链接，就能查看正文、预览媒体，以及下载图片、视频和 GIF。无需登录，也不需要付费 X API。
 
-## 开发
+## 功能
 
-需要 Node.js 24 和 FFmpeg。运行 `npm ci`、`npm run check`、`npm test`，然后 `npm start`，访问 `http://127.0.0.1:8080`。默认将 SQLite 索引和媒体写入 `./data`。本机 CI 和发布 CI 不依赖公开接口；真实接口另用 `python deploy/smoke.py URL` 检查。
+- 支持 `x.com` 和 `twitter.com` 链接，提取正文、多张图片、视频和动图。
+- X 动图以 MP4 预览，通过 FFmpeg 转换为真正的 `.gif` 下载；普通视频保留 MP4，支持断点续传。
+- 显示解析、下载和 GIF 转换进度。界面适配手机和桌面，默认亮色，可切换暗色。
+- 为单个媒体生成至少 24 小时有效的分享链接。默认缓存上限为 50 GB，最长保留 14 天；容量清理不会提前作废已签发的链接。
 
-## 部署
+## 本地运行
 
-- 应用 VPS：把 `.env.example` 复制为 `.env` 并校对端口；运行 `docker compose up -d --build`。Compose 使用 host 网络访问已有 Mihomo `127.0.0.1:7890`，应用只监听本机。代理只用于两个已校验的 X 媒体域名，不转发任意请求。
-- FxEmbed：可按 [上游 Docker 文档](https://github.com/FxEmbed/FxEmbed#docker)另行部署，固定提交。在上游 Compose 中将端口映射改成 `127.0.0.1:18787:8787`，并用 Host `api.fxtwitter.com` 验证 `/2/status/20` 及四种样例；验证通过才设置 `FX_LOCAL_URL`。首版不使用个人登录凭据。
-- frp：应用机以 `app` 模式，公网机以 `edge` 模式运行 `deploy/install-frpc.sh`。脚本从 stdin 读取双方共用的 64 位十六进制 STCP 密钥；认证沿用各机器现有的 frp 配置，独立 systemd 服务不重启已有隧道。两机模板路径和端口见脚本。
-- 公网机：将 DNS 的 `xparse.awacat.cc` CNAME 指向 `fwq.awacat.cc`（DNS-only）。添加 `deploy/nginx-http.conf`，创建 `/var/www/xparse-acme`，用 Certbot webroot 签发证书后再启用 `deploy/nginx.conf`；每次先 `nginx -t` 再 reload。给证书续期配置 Nginx reload 部署钩子。
-- 回滚：禁用 XParse 的 Nginx 站点及两边的 `frpc-xparse` 服务即可撤下入口，不影响其他服务。应用回滚用上一版本镜像；保留 Compose 的 `data` 卷，不要用 `down -v`。
+需要 **Node.js 24** 和 **FFmpeg**，并确保 `ffmpeg` 在 `PATH` 中。
+
+```sh
+git clone https://github.com/MinecraftYYDS/xparse.git
+cd xparse
+npm ci
+npm start
+```
+
+打开 [http://127.0.0.1:8080](http://127.0.0.1:8080)，粘贴公开帖子链接并点击「解析帖子」。SQLite 和媒体文件默认保存在 `./data`。
+
+## 自托管
+
+在 Linux 上可使用 Docker Compose：
+
+```sh
+cp .env.example .env
+# 编辑 .env：设置端口、站点地址，并替换或移除示例代理。
+docker compose up -d --build
+```
+
+| 配置项 | 用途 |
+| --- | --- |
+| `HOST` / `PORT` | 监听地址和端口。使用同机反向代理时建议保留 `127.0.0.1`。 |
+| `PUBLIC_ORIGIN` | 公网 HTTPS 地址，用于生成分享链接，如 `https://xparse.example.com`。 |
+| `MEDIA_PROXY_URL` | 可选 HTTP 代理。服务器能直连 `pbs.twimg.com` 和 `video.twimg.com` 时可以不设置。 |
+| `FX_LOCAL_URL` / `FX_LOCAL_HOST` | 可选的自托管 FxEmbed 地址和 Host 请求头。按[上游文档](https://github.com/FxEmbed/FxEmbed#docker)部署，验证解析成功后再启用。 |
+| `TRUST_PROXY` | 仅当应用只接受受信反向代理的流量、且代理会覆盖 `X-Real-IP` 时设置为 `1`。 |
+
+公网部署建议用 HTTPS 反向代理。如果入口与应用不在同一台机器，可选用 frp STCP；[deploy/](deploy/) 里的 Nginx 和 frp 文件是部署参考，使用前请替换域名、端口和路径，不要原样执行。请为缓存留出足够磁盘空间，升级或回滚时保留数据卷，不要提交 `.env` 或部署密钥。
+
+## 开发与反馈
+
+```sh
+npm run check
+npm test
+# 启动应用后，使用公开帖子检查真实上游和媒体下载：
+python deploy/smoke.py http://127.0.0.1:8080
+```
+
+欢迎提交 [Issue](https://github.com/MinecraftYYDS/xparse/issues) 或 Pull Request。报告解析失败时，请提供可公开访问的示例帖子和错误提示，不要附带 Cookie、密钥或私有日志。
 
 ## 限制
 
-只支持可访问的公开帖子。免费上游接口可能限流或变更。文件和临时空间共用 50 GB 上限；从写入起最多保存 14 天。链接签发后 24 小时内不会因容量淘汰失效；容量不足时暂停新任务。视频断点续传使用单字节区间。超出转换限制的动图可下载原 MP4。
+仅支持可访问的公开帖子。免费上游可能限流、故障或变更；GIF 超出转换限制时可下载原 MP4。请只下载和分享你有权使用的内容。本项目与 X / Twitter 无关联。
