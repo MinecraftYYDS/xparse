@@ -23,6 +23,7 @@ export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
   const jobs = new Map(), byPost = new Map(), limits = new Map(), downloads = new Map(), queue = [];
   const detailTasks = new Map();
   const detailsTTL = 10 * 60_000;
+  const replyTasks = new Map();
   let running = 0, converting = false;
   const gifQueue = [];
   async function gifTurn(fn) {
@@ -136,6 +137,30 @@ export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
     const details = result && cache.getDetails(result.id);
     return { id, stage, item, total, percent, result: details ? { ...result, details } : result, error };
   }
+  async function replyChain(id, first) {
+    const posts = [], seen = new Set([id]);
+    const deadline = AbortSignal.timeout(22_000);
+    let next = first;
+    let truncated = null;
+    while (next && posts.length < 10) {
+      if (seen.has(next.id)) { truncated = 'cycle'; break; }
+      seen.add(next.id);
+      try {
+        const cached = cache.latest(next.id);
+        const details = cached && cache.getDetails(next.id);
+        const p = details && Object.hasOwn(details, 'replyTo') && cache.clock() - details.updatedAt < detailsTTL
+          ? { ...cached, details, hasMedia: Boolean(cached.media.length) }
+          : await resolver(next, { summaryOnly: true, signal: deadline });
+        posts.push({ id: next.id, text: p.text, author: p.author, handle: p.handle,
+          details: p.details, hasMedia: p.hasMedia });
+        next = p.details?.replyTo;
+      } catch {
+        truncated = 'unavailable';
+        break;
+      }
+    }
+    return { posts: posts.reverse(), truncated: truncated ?? (next ? 'limit' : null) };
+  }
   async function serve(req, res, f, attachment, ip) {
     if (!f) throw new Problem('文件或分享链接不存在，或已过期。', 404);
     if ((downloads.get(ip) ?? 0) >= 6 || [...downloads.values()].reduce((a, b) => a + b, 0) >= 64) {
@@ -195,7 +220,7 @@ export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
         const post = cache.latest(id);
         if (!post) throw new Problem('请先解析帖子。', 404);
         const old = cache.getDetails(id);
-        if (old && cache.clock() - old.updatedAt < detailsTTL) return send(res, 200, old);
+        if (old && Object.hasOwn(old, 'replyTo') && cache.clock() - old.updatedAt < detailsTTL) return send(res, 200, old);
         if (!detailTasks.has(id)) {
           if (detailTasks.size >= 4) {
             if (old) return send(res, 200, { ...old, stale: true });
@@ -214,6 +239,19 @@ export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
           if (old) return send(res, 200, { ...old, stale: true });
           throw e;
         }
+      }
+      const replyRoute = /^\/api\/replies\/(\d{1,20})$/.exec(pathname);
+      if (method === 'GET' && replyRoute) {
+        rate(ip, 'replies', 6);
+        const id = replyRoute[1];
+        if (!cache.latest(id)) throw new Problem('请先解析帖子。', 404);
+        const first = cache.getDetails(id)?.replyTo;
+        if (!first) return send(res, 200, { posts: [], truncated: null });
+        if (!replyTasks.has(id)) {
+          if (replyTasks.size >= 3) throw new Problem('回复链查询繁忙，请稍后重试。', 503);
+          replyTasks.set(id, replyChain(id, first).finally(() => replyTasks.delete(id)));
+        }
+        return send(res, 200, await replyTasks.get(id));
       }
       const route = /^\/(api\/job|api\/link|media|d)\/([A-Za-z0-9_-]{24})$/.exec(pathname);
       if (route) {

@@ -35,7 +35,7 @@ test('resolver falls back and preserves every media type', async () => {
   assert.deepEqual((await resolve({ id: '20', handle: 'jack' })).media.map(m => m.type), ['photo', 'video', 'gif']);
   assert.equal(calls[1][1], 'api.fxtwitter.com');
   assert.deepEqual(await resolve({ id: '20' }, { metadataOnly: true }), {
-    details: { createdAt: 1234000, counts: { likes: 0, replies: 2, reposts: 3, quotes: 4 } }
+    details: { replyTo: null, createdAt: 1234000, counts: { likes: 0, replies: 2, reposts: 3, quotes: 4 } }
   });
 });
 
@@ -77,10 +77,10 @@ test('job, cache hit, link and range download work together', async () => {
     resolver: async (_, { metadataOnly } = {}) => {
       if (metadataOnly) {
         if (++detailCalls > 1) throw new Error('upstream unavailable');
-        return { details: { counts: { likes: 2 } } };
+        return { details: { replyTo: null, counts: { likes: 2 } } };
       }
       calls++;
-      return { author: 'Test', text: 'example', media: [{ type: 'video' }], details: { counts: { likes: 1 } } };
+      return { author: 'Test', text: 'example', media: [{ type: 'video' }], details: { replyTo: null, counts: { likes: 1 } } };
     },
     downloader: async (_, path) => { await writeFile(path, '123456'); return { size: 6, format: 'mp4' }; } });
   server.listen(0, '127.0.0.1');
@@ -114,7 +114,7 @@ test('job, cache hit, link and range download work together', async () => {
     assert.equal(calls, 1);
     now += 600_001;
     assert.deepEqual(await (await request('/api/details/20')).json(), {
-      counts: { likes: 2 }, updatedAt: now - 600_001, stale: true
+      replyTo: null, counts: { likes: 2 }, updatedAt: now - 600_001, stale: true
     });
     const link = await (await post(`/api/link/${id}`)).json();
     assert.ok(link.expires >= now + DAY);
@@ -127,6 +127,40 @@ test('job, cache hit, link and range download work together', async () => {
     assert.equal(refresh.status, 202);
     assert.notEqual(await finish(await refresh.json()), id);
     assert.equal(calls, 2);
+  } finally {
+    await new Promise(r => server.close(r));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('reply chain returns ancestors in order without downloading their media, and retains partial results', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'xparse-replies-'));
+  let blocked = false;
+  const visits = [];
+  const parent = { '3': '2', '2': '1' };
+  const server = await createApp({ dir, downloader: async () => assert.fail('Unexpected download'),
+    resolver: async ({ id }, { summaryOnly } = {}) => {
+      if (summaryOnly) visits.push(id);
+      if (blocked && id === '1') throw new Error('Unavailable');
+      return { id, author: `Author ${id}`, handle: `user${id}`, text: id, media: [],
+        hasMedia: summaryOnly && id === '2', details: { replyTo: parent[id] ? { id: parent[id] } : null } };
+    } });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const request = (path, opts) => fetch(`http://127.0.0.1:${server.address().port}${path}`, opts);
+  try {
+    let parsed = await (await request('/api/parse', { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: 'https://x.com/user3/status/3' }) })).json();
+    if (parsed.stage !== 'done') parsed = await (await request(`/api/job/${parsed.id}`)).json();
+    assert.equal(parsed.result.details.replyTo.id, '2');
+    const chain = await (await request('/api/replies/3')).json();
+    assert.deepEqual(visits, ['2', '1']);
+    assert.deepEqual(chain.posts.map(p => [p.id, p.hasMedia]), [['1', false], ['2', true]]);
+    assert.equal(chain.truncated, null);
+    blocked = true;
+    const partial = await (await request('/api/replies/3')).json();
+    assert.deepEqual(partial.posts.map(p => p.id), ['2']);
+    assert.equal(partial.truncated, 'unavailable');
   } finally {
     await new Promise(r => server.close(r));
     await rm(dir, { recursive: true, force: true });

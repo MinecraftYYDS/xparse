@@ -44,7 +44,7 @@ async function json(response) {
   return JSON.parse(Buffer.concat(chunks).toString());
 }
 
-function normalize(data, id, vx, metadataOnly = false) {
+function normalize(data, id, vx, { metadataOnly, summaryOnly }) {
   const p = vx ? data : data.status;
   if (String(vx ? p?.tweetID : p?.id) !== id || typeof p?.text !== 'string' ||
       p.author?.protected || p.status === 'private') throw new Error('Missing post data');
@@ -56,15 +56,25 @@ function normalize(data, id, vx, metadataOnly = false) {
     views: vx ? (p.views ?? p.viewCount) : p.views, quotes: vx ? p.quoteCount : p.quotes,
     bookmarks: p.bookmarks
   };
+  const parentId = vx ? p.replyingToID : p.replying_to?.status;
+  const parentHandle = vx ? p.replyingTo : p.replying_to?.screen_name;
+  const replyTo = typeof parentId === 'string' && /^\d{1,20}$/.test(parentId) && parentId !== id
+    ? { id: parentId, handle: /^[a-z0-9_]{1,15}$/i.test(parentHandle ?? '') ? parentHandle : undefined }
+    : null;
   const details = {
+    replyTo,
     createdAt: Number.isFinite(time) && time > 0 && time < 8.64e15 ? time : null,
     counts: Object.fromEntries(Object.entries(counters).flatMap(([key, value]) => {
       const n = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
       return Number.isSafeInteger(n) && n >= 0 ? [[key, n]] : [];
     }))
   };
-  if (metadataOnly) return { details };
+  const post = { id, text: p.text, details, author: String(vx ? p.user_name ?? '' : p.author?.name ?? ''),
+    handle: String(vx ? p.user_screen_name ?? '' : p.author?.screen_name ?? '') };
   const entries = vx ? p.media_extended : p.media?.all;
+  if (metadataOnly) return { details };
+  if (summaryOnly) return { ...post, hasMedia: Boolean(p.hasMedia ||
+    (Array.isArray(entries) && entries.some(m => ['photo', 'image', 'video', 'gif'].includes(m?.type)))) };
   if (entries != null && !Array.isArray(entries)) throw new Error('Invalid media list');
   const media = [];
   for (const m of entries ?? []) {
@@ -74,13 +84,12 @@ function normalize(data, id, vx, metadataOnly = false) {
     if (media.length > 10) throw new Error('Too many attachments');
   }
   if ((vx && p.hasMedia && !media.length) || (!p.text && !media.length)) throw new Error('Empty result');
-  return { text: p.text, details, author: String(vx ? p.user_name ?? '' : p.author?.name ?? ''),
-    handle: String(vx ? p.user_screen_name ?? '' : p.author?.screen_name ?? ''), media };
+  return { ...post, media };
 }
 
 export function createResolver({ selfHosted, selfHostHeader = 'api.fxtwitter.com', fetcher = fetch } = {}) {
   const cooldown = new Map();
-  return async ({ id, handle }, { metadataOnly = false } = {}) => {
+  return async ({ id, handle }, { metadataOnly = false, summaryOnly = false, signal } = {}) => {
     const candidates = [
       { url: `https://api.fxtwitter.com/2/status/${id}`, name: 'fx' },
       ...(selfHosted ? [{ url: new URL(`/2/status/${id}`, selfHosted).href,
@@ -89,10 +98,12 @@ export function createResolver({ selfHosted, selfHostHeader = 'api.fxtwitter.com
     ];
     let notFound = false;
     for (const source of candidates) {
+      signal?.throwIfAborted();
       if ((cooldown.get(source.name) ?? 0) > Date.now()) continue;
       try {
+        const timeout = AbortSignal.timeout(6500);
         const r = await fetcher(source.url, { headers: source.headers, redirect: 'error',
-          signal: AbortSignal.timeout(6500) });
+          signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
         if ([429, 503].includes(r.status)) {
           const delay = Number(r.headers.get('retry-after')) || 30;
           cooldown.set(source.name, Date.now() + Math.max(5, Math.min(delay, 300)) * 1000);
@@ -103,7 +114,7 @@ export function createResolver({ selfHosted, selfHostHeader = 'api.fxtwitter.com
         }
         if (r.status === 404 || d.code === 404) notFound = true;
         if (!r.ok || (!source.vx && d.code !== 200)) continue;
-        return normalize(d, id, source.vx, metadataOnly);
+        return normalize(d, id, source.vx, { metadataOnly, summaryOnly });
       } catch (e) {
         if (e instanceof Problem) throw e;
       }

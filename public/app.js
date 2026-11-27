@@ -46,6 +46,9 @@ const countLabels = { likes: '点赞', replies: '回复', reposts: '转发', vie
 const number = new Intl.NumberFormat('zh-CN');
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 let rendered = 0;
+function postUrl({ id, handle }) {
+  return `https://x.com/${/^[a-z0-9_]{1,15}$/i.test(handle ?? '') ? handle : 'i/web'}/status/${id}`;
+}
 function renderDetails(details) {
   const date = el('post-date');
   date.hidden = !details?.createdAt;
@@ -70,18 +73,101 @@ function renderDetails(details) {
   updated.hidden = counts.hidden || !details?.updatedAt;
   if (!updated.hidden) updated.textContent = `数据获取于 ${dateTime.format(details.updatedAt)}${details.stale ? ' · 暂未更新' : ''}`;
 }
+function setupReplies(result, details, seq, view) {
+  const section = el('reply-context');
+  const parent = el('reply-parent'), chain = el('reply-chain');
+  const list = el('reply-posts'), status = el('reply-status');
+  if (!details?.replyTo) { section.hidden = true; return; }
+  section.hidden = false;
+  const active = () => seq === current && view === rendered;
+  const message = (text) => { status.textContent = text; status.hidden = !text; };
+  async function full(post) {
+    return wait(await api('/api/parse', { url: postUrl(post) }), seq);
+  }
+  function row(post, expanded) {
+    const item = document.createElement('li');
+    item.className = 'reply-post';
+    if (post.id === result.id) item.setAttribute('aria-current', 'true');
+    const name = document.createElement('strong');
+    name.textContent = [post.author, post.handle && `@${post.handle}`].filter(Boolean).join(' · ') || '公开帖子';
+    const meta = document.createElement('div');
+    meta.className = 'reply-meta';
+    const link = document.createElement('a');
+    link.href = postUrl(post); link.target = '_blank'; link.rel = 'noopener noreferrer';
+    link.textContent = post.id === result.id ? '当前帖子 ↗' : '查看原帖 ↗';
+    if (post.details?.createdAt) meta.append(`${dateTime.format(post.details.createdAt)} · `);
+    meta.append(link);
+    const text = document.createElement('p');
+    text.className = 'reply-text'; text.textContent = post.text;
+    item.append(name, meta, text);
+    if (expanded && post.details?.counts) {
+      const metrics = document.createElement('div');
+      metrics.className = 'reply-meta';
+      metrics.textContent = Object.entries(countLabels)
+        .filter(([key]) => typeof post.details.counts[key] === 'number')
+        .map(([key, label]) => `${label} ${number.format(post.details.counts[key])}`).join(' · ');
+      if (metrics.textContent) item.append(metrics);
+    }
+    if (expanded && post.media?.length) {
+      const media = document.createElement('div');
+      media.className = 'reply-media';
+      media.append(...mediaTiles(post, { onUpdate: updated => item.replaceWith(row(updated, true)) }));
+      item.append(media);
+    } else if (!expanded && post.hasMedia && post.id !== result.id) {
+      const button = document.createElement('button');
+      button.type = 'button'; button.className = 'soft'; button.textContent = '加载这条帖子的媒体';
+      button.onclick = async () => {
+        button.disabled = true;
+        message('正在解析这条帖子…');
+        try {
+          const updated = await full(post);
+          if (active() && item.isConnected && updated) { item.replaceWith(row(updated, true)); message(''); }
+        } catch (e) { if (active() && item.isConnected) message(e.message); }
+        finally { button.disabled = false; }
+      };
+      item.append(button);
+    }
+    return item;
+  }
+  async function open(isChain) {
+    parent.disabled = chain.disabled = true;
+    list.hidden = true; list.replaceChildren();
+    message(isChain ? '正在查找回复上下文…' : '正在解析被回复帖…');
+    try {
+      const data = isChain ? await api(`/api/replies/${result.id}`) : await full(details.replyTo);
+      if (!active() || !data) return;
+      const posts = isChain ? [...data.posts, { ...result, details }] : [data];
+      list.replaceChildren(...posts.map(post => row(post, !isChain)));
+      list.hidden = false;
+      if (isChain) {
+        const warning = data.truncated === 'limit' ? '最多显示向上的 10 条回复。'
+          : data.truncated ? '部分较早的帖子不可用，已保留查到的内容。' : '';
+        message(warning);
+      } else message('');
+    } catch (e) { if (active()) message(e.message); }
+    finally { if (active()) parent.disabled = chain.disabled = false; }
+  }
+  parent.disabled = chain.disabled = false;
+  parent.onclick = () => open(false);
+  chain.onclick = () => open(true);
+}
 function show(result) {
   const view = ++rendered, seq = current;
   el('result').hidden = false;
   el('author').textContent = result.author || '公开帖子';
   el('handle').textContent = result.handle ? `@${result.handle}` : '';
   el('text').textContent = result.text;
-  const handle = /^[a-z0-9_]{1,15}$/i.test(result.handle ?? '') ? result.handle : 'i/web';
-  el('post-link').href = `https://x.com/${handle}/status/${result.id}`;
+  el('post-link').href = postUrl(result);
+  el('reply-posts').replaceChildren();
+  el('reply-posts').hidden = el('reply-status').hidden = true;
   renderDetails(result.details);
-  if (!result.details || Date.now() - result.details.updatedAt >= 600_000) {
+  setupReplies(result, result.details, seq, view);
+  if (!result.details || !Object.hasOwn(result.details, 'replyTo') || Date.now() - result.details.updatedAt >= 600_000) {
     void api(`/api/details/${result.id}`).then(details => {
-      if (seq === current && view === rendered) renderDetails(details);
+      if (seq === current && view === rendered) {
+        renderDetails(details);
+        if (details.replyTo?.id !== result.details?.replyTo?.id) setupReplies(result, details, seq, view);
+      }
     }).catch(() => {
       if (seq === current && view === rendered && result.details) renderDetails({ ...result.details, stale: true });
     });
@@ -92,7 +178,10 @@ function show(result) {
     try { await copy(result.text, el('copy-text'), '已复制'); }
     catch { error('无法自动复制，可手动选中正文。'); }
   };
-  el('media').replaceChildren(...result.media.map((file, index) => {
+  el('media').replaceChildren(...mediaTiles(result, { onUpdate: show }));
+}
+function mediaTiles(result, { onUpdate }) {
+  return result.media.map((file, index) => {
     const tile = document.createElement('section');
     tile.className = 'tile';
     const preview = document.createElement(file.type === 'photo' ? 'img' : 'video');
@@ -118,10 +207,9 @@ function show(result) {
           if (!updated || current !== seq) return;
           const entry = updated.media[index];
           if (!entry || entry.type !== file.type || entry.format !== file.format) {
-            show(updated); throw new Error('帖子媒体已变化，请从最新结果重新分享。');
+            onUpdate(updated); throw new Error('帖子媒体已变化，请从最新结果重新分享。');
           }
           link = await api(`/api/link/${entry.download}`, {});
-          show(updated);
         }
         const url = new URL(link.url, location.origin).href;
         try { await copy(url, share, '已复制 · 至少 24 小时'); }
@@ -140,7 +228,7 @@ function show(result) {
       note.className = 'warning'; note.textContent = file.warning; tile.append(note);
     }
     return tile;
-  }));
+  });
 }
 el('form').onsubmit = async (e) => {
   e.preventDefault();
