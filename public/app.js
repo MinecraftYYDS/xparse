@@ -86,6 +86,7 @@ function linkPostCard(card, name, post) {
   card.classList.add('post-clickable');
   card.addEventListener('click', event => {
     if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
+        event.target.closest('.post-clickable') !== card ||
         event.target.closest('a, button, video, audio, input, label, select, textarea, summary, [contenteditable], [role=button]')) return;
     const selection = window.getSelection();
     if (selection && !selection.isCollapsed && selection.containsNode(card, true)) return;
@@ -142,7 +143,10 @@ function setupQuote(result, details, seq, view) {
           try { info = await api(`/api/details/${post.id}`); } catch {}
         }
         if (!active() || !card.isConnected || !info?.quoteTo) return;
-        level(container, post.id, info.quoteTo, depth + 1);
+        const nested = document.createElement('div');
+        nested.className = 'quote-nested';
+        card.append(nested);
+        level(nested, post.id, info.quoteTo, depth + 1);
       } catch {
         if (!active() || !status.isConnected) return;
         status.textContent = '引用暂不可用，可能已删除、设为私密或上游请求失败。';

@@ -50,6 +50,9 @@ h2,#handle{margin:0;overflow-wrap:anywhere}
 #quote-context{margin-top:16px;padding-left:12px;border-left:2px solid #87a943;display:grid;gap:8px}
 #quote-context button{justify-self:start}
 .quote-card{border:1px solid var(--line);background:var(--base);border-radius:12px;padding:12px;min-width:0;overflow-wrap:anywhere}
+.quote-nested{display:grid;gap:8px;margin-top:10px}
+.quote-nested .quote-card{padding:8px 6px;border-left:2px solid #87a943;border-radius:8px}
+#quote-context button{white-space:normal}
 .quote-card a{color:var(--muted);font-size:13px;margin-left:8px}
 .post-clickable{cursor:pointer;transition:background-color .15s ease}
 .post-clickable:hover,.post-clickable:focus-within{background:var(--soft)}
