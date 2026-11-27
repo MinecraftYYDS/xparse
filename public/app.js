@@ -134,7 +134,7 @@ function setupQuote(result, details, seq, view) {
         const text = document.createElement('p');
         text.className = 'reply-text'; text.textContent = post.text;
         card.append(label, linkPostCard(card, name, post), link, text);
-        const media = document.createElement('div'); media.className = 'reply-media';
+        const media = document.createElement('div'); media.className = 'media-grid';
         const paint = value => media.replaceChildren(...mediaTiles(value, { onUpdate: paint }));
         if (post.media.length) { paint(post); card.append(media); }
         container.append(card);
@@ -223,7 +223,7 @@ function setupReplies(result, details, seq, view) {
     }
     if (expanded && post.media?.length) {
       const media = document.createElement('div');
-      media.className = 'reply-media';
+      media.className = 'media-grid';
       media.append(...mediaTiles(post, { onUpdate: updated => item.replaceWith(row(updated, true)) }));
       item.append(media);
     } else if (!expanded && post.hasMedia && post.id !== result.id) {
@@ -333,9 +333,18 @@ function mediaTiles(result, { onUpdate }) {
     const tile = document.createElement('section');
     tile.className = 'tile';
     const preview = document.createElement(file.type === 'photo' ? 'img' : 'video');
-    preview.src = `/media/${file.preview}`;
-    if (file.type === 'photo') { preview.alt = `帖子图片 ${index + 1}`; preview.loading = 'lazy'; }
+    const photo = file.type === 'photo';
+    const size = () => {
+      const width = photo ? preview.naturalWidth : preview.videoWidth;
+      const height = photo ? preview.naturalHeight : preview.videoHeight;
+      if (!width || !height) return;
+      tile.classList.toggle('tile-wide', width / height >= 2);
+      tile.classList.toggle('tile-portrait', width < height);
+    };
+    if (photo) { preview.alt = `帖子图片 ${index + 1}`; preview.loading = 'lazy'; }
     else { preview.controls = true; preview.preload = 'metadata'; preview.playsInline = true; preview.loop = file.type === 'gif'; }
+    preview.addEventListener(photo ? 'load' : 'loadedmetadata', size);
+    preview.src = `/media/${file.preview}`;
     const actions = document.createElement('div');
     actions.className = 'actions';
     const download = document.createElement('a');

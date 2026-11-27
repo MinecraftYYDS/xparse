@@ -46,7 +46,6 @@ h2,#handle{margin:0;overflow-wrap:anywhere}
 .connected-post #result-label{color:var(--ink)}
 .reply-meta a{color:inherit;text-underline-offset:3px}
 .reply-text{white-space:pre-wrap;margin:8px 0}
-.reply-media{display:grid;gap:8px;margin-top:8px}
 #quote-context{margin-top:16px;padding-left:12px;border-left:2px solid #87a943;display:grid;gap:8px}
 #quote-context button{justify-self:start}
 .quote-card{border:1px solid var(--line);background:var(--base);border-radius:12px;padding:12px;min-width:0;overflow-wrap:anywhere}
@@ -87,9 +86,14 @@ h2,#handle{margin:0;overflow-wrap:anywhere}
 .stats-grid dt,#stats-status{color:var(--muted);font-size:13px}
 .stats-grid dd{margin:2px 0;font-size:21px;font-weight:750;font-variant-numeric:tabular-nums}
 #text{white-space:pre-wrap;overflow-wrap:anywhere}
-#media{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:12px}
+.media-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%, 245px),1fr));align-items:start;gap:10px;container-type:inline-size}
+.media-grid:empty{display:none}
+.reply-post .media-grid,.quote-card .media-grid{margin-top:8px}
 .tile{min-width:0;border:1px solid var(--line);border-radius:12px;overflow:hidden}
-.tile img,.tile video{display:block;width:100%;height:min(300px,66vw);object-fit:contain;background:#10120e}
+.tile-wide{grid-column:1/-1}
+.tile img,.tile video{display:block;width:100%;height:auto;max-height:min(480px,78vh);object-fit:contain;background:#10120e}
+.tile-portrait:only-child img,.tile-portrait:only-child video{width:auto;max-width:100%;margin-inline:auto}
+@container (max-width:520px){.media-grid .actions{padding:8px;gap:6px}.media-grid .actions a,.media-grid .actions button{font-size:13px;padding:6px 8px;white-space:normal;text-align:center}}
 .actions{display:flex;flex-wrap:wrap;gap:8px;padding:12px}
 .actions input{flex-basis:100%;font-size:13px}
 .warning{padding:0 12px 10px}
