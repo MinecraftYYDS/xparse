@@ -1,0 +1,8 @@
+# XParse Android candidate — 2026-11-28
+
+- Worktree: `D:\code\xparse-android`, branch `feat/android-app`. Original checkout and its uncommitted README preserved.
+- Artifact: `android/app/build/outputs/apk/debug/app-debug.apk`; debug signing. SHA-256 `79e30ff4ace153f8ad309e56c854a425ace0f6196f5f9dd8ac1f98410c3a79e3`. Not for public distribution; not upgrade-compatible with a different release signing key.
+- `assembleDebug`, `lintDebug`, all 16 Node tests, and offline Java hot-update tests passed. The API 36 emulator has verified offline cold startup. The repeatable emulator E2E harness passed with actual XParse server routes over isolated HTTPS and deterministic upstream fixtures: cold/warm automatic parsing; invalid shares did not submit; CORS, job polling, PNG preview and attachment bytes, leased share URL. No intercepted responses. Release configuration was checked for the production origin and absence of test TLS trust. Android Download Manager file saving was not exercised.
+- Web: headless browser verified the Windows QR and device controls. `/android` remains disabled until configured with a verified release APK.
+- Updates: signed packager round trip and fallback tests exercised incomplete bundles and state-write failures. WebViews unable to acknowledge a trial use bundled assets. Live Android download and activation of hot updates are not verified; this candidate has no production update URL/key.
+- Release gates: deploy compatible CORS on the live backend, verify sharing from the official X app and saving to Downloads on a real phone, complete live update validation, then use a formal signing key and open the website download. No deployment, push, official signing, or physical-device installation was performed.

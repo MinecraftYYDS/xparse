@@ -1,0 +1,76 @@
+plugins { id 'com.android.application' version '8.6.1' }
+
+def productionSite = 'https://xparse.awacat.cc'
+def e2ePort = providers.gradleProperty('xparseE2ePort').orNull
+def e2eRes = providers.gradleProperty('xparseE2eCertRes').orNull
+if ((e2ePort == null) != (e2eRes == null) || (e2ePort != null &&
+        (!(e2ePort ==~ /[1-9][0-9]{0,4}/) || e2ePort.toInteger() < 1024 || e2ePort.toInteger() > 65535 ||
+         !new File(e2eRes, 'raw/xparse_e2e_cert.pem').isFile()))) {
+    throw new GradleException('E2E needs a loopback port (1024–65535) and a resource directory with the public certificate.')
+}
+def e2eSite = e2ePort == null ? null : "https://127.0.0.1:${e2ePort}".toString()
+if (e2eSite != null) layout.buildDirectory.set(layout.projectDirectory.dir('build-e2e'))
+def javaString = { value -> groovy.json.JsonOutput.toJson(value) }
+
+android {
+    namespace 'cc.awacat.xparse'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'cc.awacat.xparse'
+        minSdk 29
+        targetSdk 35
+        versionCode providers.gradleProperty('xparseVersionCode').getOrElse('1').toInteger()
+        versionName providers.gradleProperty('xparseVersionName').getOrElse('0.1.0')
+        buildConfigField 'String', 'SITE', javaString(productionSite)
+        buildConfigField 'String', 'FRONTEND_UPDATE_BASE', groovy.json.JsonOutput.toJson(providers.gradleProperty('xparseFrontendUpdateBase').getOrElse(''))
+        buildConfigField 'String', 'FRONTEND_UPDATE_KEY', groovy.json.JsonOutput.toJson(providers.gradleProperty('xparseFrontendUpdateKey').getOrElse(''))
+        buildConfigField 'long', 'BUNDLED_FRONTEND_VERSION', providers.gradleProperty('xparseFrontendVersion').getOrElse('1').toLong().toString() + 'L'
+    }
+
+    buildFeatures { buildConfig true }
+
+    if (e2eSite != null) {
+        buildTypes.debug {
+            applicationIdSuffix '.e2e'
+            buildConfigField 'String', 'SITE', javaString(e2eSite)
+            buildConfigField 'String', 'FRONTEND_UPDATE_BASE', '""'
+            buildConfigField 'String', 'FRONTEND_UPDATE_KEY', '""'
+        }
+        sourceSets.debug {
+            manifest.srcFile 'src/e2e/AndroidManifest.xml'
+            res.srcDirs 'src/e2e/res', e2eRes
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+def webAssets = tasks.register('syncWebAssets', Sync) {
+    from(rootProject.file('../public')) {
+        include 'index.html', 'app.js', 'entry.js', 'style.css', 'favicon.svg'
+        into 'web'
+    }
+    into layout.buildDirectory.dir('generated/xparse-assets')
+}
+android.sourceSets.main.assets.srcDir(webAssets)
+tasks.named('preBuild').configure { dependsOn webAssets }
+
+if (e2eSite != null) {
+    def debugEntry = tasks.register('syncE2eEntry', Sync) {
+        inputs.property('site', e2eSite)
+        from(rootProject.file('../public/entry.js')) {
+            into 'web'
+            filteringCharset = 'UTF-8'
+            filter { line -> line.replace("export const publicOrigin = '${productionSite}';", "export const publicOrigin = '${e2eSite}';") }
+        }
+        into layout.buildDirectory.dir('generated/xparse-e2e-assets')
+    }
+    android.sourceSets.debug.assets.srcDir(layout.buildDirectory.dir('generated/xparse-e2e-assets'))
+    tasks.matching { it.name == 'preDebugBuild' || it.name == 'mergeDebugAssets' }.configureEach { dependsOn debugEntry }
+}
+
+dependencies { implementation 'androidx.webkit:webkit:1.12.1' }

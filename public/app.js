@@ -1,6 +1,14 @@
-import { autoPost, bookmarkCode } from './entry.js';
+import { androidWebOrigin, autoPost, bookmarkCode, publicOrigin, publicShareUrl, sharedPost } from './entry.js';
 
 const el = (id) => document.getElementById(id);
+const android = location.origin === androidWebOrigin;
+const native = android ? window.XParseNative : null;
+const site = android ? publicOrigin : location.origin;
+const endpoint = path => android ? `${site}${path}` : path;
+function nativeMessage(type, value) {
+  if (!native) throw new Error('当前 Android 系统 WebView 不支持此 App，请更新后重试。');
+  native.postMessage(JSON.stringify({ type, value }));
+}
 const theme = el('theme');
 function setTheme(value) {
   document.documentElement.dataset.theme = value;
@@ -17,9 +25,12 @@ theme.onclick = () => {
 const stages = { queued: '排队中', reading: '读取帖子', downloading: '下载媒体', converting: '转换 GIF', done: '完成' };
 let current = 0;
 async function api(path, body) {
-  const r = await fetch(path, body === undefined ? {} : {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
-  });
+  let r;
+  try {
+    r = await fetch(endpoint(path), body === undefined ? {} : {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
+    });
+  } catch { throw new Error('无法连接 XParse 服务，请检查网络后重试。'); }
   const data = await r.json();
   if (!r.ok) throw new Error(data.error ?? '服务暂不可用。');
   return data;
@@ -54,6 +65,7 @@ async function wait(data, seq, inlineStatus) {
     }
     if (data.stage === 'done') return data.result;
     await new Promise(r => setTimeout(r, 1000));
+    if (seq !== current) return;
     data = await api(`/api/job/${data.id}`);
   }
 }
@@ -62,7 +74,8 @@ function error(message) {
   el('error').hidden = !message;
 }
 async function copy(value, btn, label) {
-  await navigator.clipboard.writeText(value);
+  if (android) nativeMessage('copy', value);
+  else await navigator.clipboard.writeText(value);
   btn.textContent = label;
 }
 const countLabels = { likes: '点赞', replies: '回复', reposts: '转发', views: '浏览', quotes: '引用', bookmarks: '收藏' };
@@ -130,7 +143,7 @@ function setupQuote(result, details, seq, view) {
         const name = document.createElement('strong');
         name.textContent = post.author || (post.handle ? `@${post.handle}` : '公开帖子');
         const link = document.createElement('a');
-        link.href = postUrl(post); link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = '查看原帖 ↗';
+        link.href = postUrl(post); if (!android) link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = '查看原帖 ↗';
         const text = document.createElement('p');
         text.className = 'reply-text'; text.textContent = post.text;
         card.append(label, linkPostCard(card, name, post), link, text);
@@ -206,7 +219,7 @@ function setupReplies(result, details, seq, view) {
     const meta = document.createElement('div');
     meta.className = 'reply-meta';
     const link = document.createElement('a');
-    link.href = postUrl(post); link.target = '_blank'; link.rel = 'noopener noreferrer';
+    link.href = postUrl(post); if (!android) link.target = '_blank'; link.rel = 'noopener noreferrer';
     link.textContent = post.id === result.id ? '当前帖子 ↗' : '查看原帖 ↗';
     if (post.details?.createdAt) meta.append(`${dateTime.format(post.details.createdAt)} · `);
     meta.append(link);
@@ -344,13 +357,18 @@ function mediaTiles(result, { onUpdate }) {
     if (photo) { preview.alt = `帖子图片 ${index + 1}`; preview.loading = 'lazy'; }
     else { preview.controls = true; preview.preload = 'metadata'; preview.playsInline = true; preview.loop = file.type === 'gif'; }
     preview.addEventListener(photo ? 'load' : 'loadedmetadata', size);
-    preview.src = `/media/${file.preview}`;
+    preview.src = endpoint(`/media/${file.preview}`);
     const actions = document.createElement('div');
     actions.className = 'actions';
     const download = document.createElement('a');
-    download.href = `/media/${file.download}?download`;
+    download.href = endpoint(`/media/${file.download}?download`);
     download.textContent = `下载 ${file.format.toUpperCase()}`;
     download.className = 'button';
+    if (android) download.onclick = event => {
+      event.preventDefault();
+      try { nativeMessage('download', { url: download.href, format: file.format }); }
+      catch (e) { error(e.message); }
+    };
     const share = document.createElement('button');
     share.className = 'soft'; share.textContent = '复制分享链接';
     share.onclick = async () => {
@@ -368,7 +386,7 @@ function mediaTiles(result, { onUpdate }) {
           }
           link = await api(`/api/link/${entry.download}`, {});
         }
-        const url = new URL(link.url, location.origin).href;
+        const url = android ? publicShareUrl(link.url, site) : new URL(link.url, site).href;
         try { await copy(url, share, '已复制 · 至少 24 小时'); }
         catch {
           const field = document.createElement('input');
@@ -390,31 +408,35 @@ function mediaTiles(result, { onUpdate }) {
     return tile;
   });
 }
-el('form').onsubmit = async (e) => {
-  e.preventDefault();
+async function startParse(url) {
   const seq = ++current;
   error('');
   el('result').hidden = true;
+  el('progress').hidden = true;
   el('parse').disabled = true;
   el('progress-steps').querySelector('[data-step=converting]').hidden = true;
   try {
-    const initial = await api('/api/parse', { url: el('url').value });
+    const initial = await api('/api/parse', { url });
     const result = await wait(initial, seq);
     if (result) {
       const url = parseUrl(result);
       if (location.pathname + location.search !== url) history.replaceState(history.state, '', url);
       show(result);
     }
-  } catch (e) { error(e.message); el('progress').hidden = true; }
-  finally { el('parse').disabled = false; }
+  } catch (e) { if (seq === current) { error(e.message); el('progress').hidden = true; } }
+  finally { if (seq === current) el('parse').disabled = false; }
+}
+el('form').onsubmit = event => {
+  event.preventDefault();
+  void startParse(el('url').value);
 };
 
 const bookmark = el('bookmark');
 const script = bookmarkCode(location.origin).replace(/\r?\n/g, '');
 const mobile = navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
   (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-el('bookmark-help').hidden = Boolean(mobile);
-bookmark.href = script;
+el('bookmark-help').hidden = android || Boolean(mobile);
+if (!android) bookmark.href = script;
 function bookmarkMessage(text) {
   el('bookmark-status').hidden = false;
   el('bookmark-status').textContent = text;
@@ -429,10 +451,29 @@ el('bookmark-copy').onclick = async () => {
     bookmarkMessage('已复制。新建书签，名称填「点我𝕏解析」，网址粘贴脚本（保留 javascript: 开头）。');
   } catch { bookmarkMessage('无法复制，请用拖动方式添加。'); }
 };
+if (android) {
+  for (const node of document.querySelectorAll('[data-web-only]')) node.hidden = true;
+  el('post-link').removeAttribute('target');
+  const stats = document.querySelector('footer a[href="/stats"]');
+  if (stats) stats.href = `${site}/stats`;
+  if (native) {
+    native.onmessage = ({ data }) => {
+      let message;
+      try { message = JSON.parse(data); } catch { return; }
+      if (message?.type !== 'share') return;
+      nativeMessage('share-received', message.id);
+      const url = sharedPost(message.text);
+      if (!url) { error('分享内容中没有有效的公开 X 帖子链接。'); return; }
+      el('url').value = url;
+      void startParse(url);
+    };
+    nativeMessage('ready');
+  } else error('当前 Android 系统 WebView 不支持 App 分享或下载，请更新后重试。');
+}
 if (location.pathname === '/autoparse') {
   const url = autoPost(location.search);
   if (url) {
     el('url').value = url;
-    el('form').requestSubmit();
+    void startParse(url);
   } else error('自动解析链接无效，请输入公开的 X 帖子链接。');
 }

@@ -8,17 +8,61 @@ import { pipeline } from 'node:stream/promises';
 import { Cache, DAY } from './cache.js';
 import { createResolver, parseLink, Problem } from './providers.js';
 import { download, convertGif } from './media.js';
+import { androidWebOrigin } from '../public/entry.js';
 
 const token = () => randomBytes(18).toString('base64url');
 const mime = { mp4: 'video/mp4', jpg: 'image/jpeg', png: 'image/png', avif: 'image/avif',
   webp: 'image/webp', gif: 'image/gif' };
 const publicDir = new URL('../public/', import.meta.url);
 
+function releaseURL(value) {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:' && !url.username && !url.password && !url.hash && /\.apk$/i.test(url.pathname)) {
+      return url.href;
+    }
+  } catch {}
+  throw new Error('ANDROID_APK_URL must be an absolute HTTPS URL to an APK.');
+}
+
+function nativeCors(req, res, path) {
+  const media = /^\/media\/[\w-]{24}$/.test(path);
+  const methods = media || /^\/api\/(?:details\/\d{1,20}|job\/[\w-]{24})$/.test(path) ? ['GET', 'HEAD']
+    : /^\/api\/replies\/\d{1,20}$/.test(path) ? ['GET']
+    : /^\/api\/(?:parse|quote\/\d{1,20}|link\/[\w-]{24})$/.test(path) ? ['POST'] : null;
+  if (!methods) return false;
+  res.setHeader('vary', 'Origin');
+  if (req.method === 'OPTIONS') {
+    res.setHeader('vary', 'Origin, Access-Control-Request-Method, Access-Control-Request-Headers');
+    const method = req.headers['access-control-request-method'];
+    const headers = req.headers['access-control-request-headers']?.split(',').map(h => h.trim().toLowerCase()) ?? [];
+    const allowedHeaders = media ? ['range'] : methods[0] === 'POST' ? ['content-type'] : [];
+    if (req.headers.origin !== androidWebOrigin || !methods.includes(method) ||
+        headers.some(h => !allowedHeaders.includes(h))) {
+      res.writeHead(403, { 'cache-control': 'no-store' }).end();
+      return true;
+    }
+    res.setHeader('access-control-allow-origin', androidWebOrigin);
+    res.setHeader('access-control-allow-methods', methods.join(', '));
+    if (headers.length) res.setHeader('access-control-allow-headers', allowedHeaders.join(', '));
+    res.writeHead(204).end();
+    return true;
+  }
+  if (req.headers.origin === androidWebOrigin && methods.includes(req.method)) {
+    res.setHeader('access-control-allow-origin', androidWebOrigin);
+    if (media) res.setHeader('access-control-expose-headers', 'Content-Disposition, Content-Range, Accept-Ranges');
+  }
+  return false;
+}
+
 export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
   resolver = createResolver({ selfHosted: process.env.FX_LOCAL_URL, selfHostHeader: process.env.FX_LOCAL_HOST }),
   downloader = download, converter = convertGif, proxy = process.env.MEDIA_PROXY_URL,
   origin = process.env.PUBLIC_ORIGIN, trustProxy = process.env.TRUST_PROXY === '1',
+  androidApkUrl = process.env.ANDROID_APK_URL,
   cacheOptions = {}, mediaLimit = 256_000_000, gifLimit = 32_000_000 } = {}) {
+  const apk = releaseURL(androidApkUrl);
   const cache = new Cache(dir, cacheOptions);
   const jobs = new Map(), byPost = new Map(), limits = new Map(), downloads = new Map(), queue = [];
   const detailTasks = new Map();
@@ -120,10 +164,16 @@ export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
   const list = [['/', 'index.html', 'text/html'], ['/stats', 'stats.html', 'text/html'],
     ['/style.css', 'style.css', 'text/css'], ['/stats.js', 'stats.js', 'text/javascript'],
     ['/entry.js', 'entry.js', 'text/javascript'], ['/app.js', 'app.js', 'text/javascript'],
+    ['/android-download.js', 'android-download.js', 'text/javascript'], ['/android-qr.svg', 'android-qr.svg', 'image/svg+xml'],
     ['/favicon.svg', 'favicon.svg', 'image/svg+xml']];
   const staticFiles = new Map(await Promise.all(list.map(async ([path, filename, type]) => [path, [
     await readFile(new URL(filename, publicDir)), `${type}; charset=utf-8`
   ]])));
+  if (apk) {
+    const [home, type] = staticFiles.get('/');
+    staticFiles.set('/', [home.toString().replace('data-android-release="off"', 'data-android-release="on"')
+      .replace('<!-- android-download-script -->', '<script type="module" src="/android-download.js"></script>'), type]);
+  }
   staticFiles.set('/autoparse', staticFiles.get('/'));
   function rate(ip, group, max) {
     const key = `${group}:${ip}`, now = Date.now();
@@ -215,6 +265,11 @@ export async function createApp({ dir = resolve(process.env.DATA_DIR ?? 'data'),
       const { pathname, searchParams } = new URL(req.url, 'http://localhost');
       const method = req.method;
       const read = method === 'GET' || method === 'HEAD';
+      if (nativeCors(req, res, pathname)) return;
+      if (read && pathname === '/android') {
+        if (!apk) throw new Problem('Android 版暂未发布。', 404);
+        return res.writeHead(302, { location: apk, 'cache-control': 'no-store' }).end();
+      }
       if (read && staticFiles.has(pathname)) {
         const [data, type] = staticFiles.get(pathname);
         return res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache' }).end(method === 'HEAD' ? undefined : data);
